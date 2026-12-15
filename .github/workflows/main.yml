@@ -1,0 +1,39 @@
+
+name: AzureDevOpsIntelligenceHub CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate Repository
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Verify Repository Files
+        shell: pwsh
+        run: |
+          Write-Host "Repository checkout successful"
+          Write-Host "Project files:"
+          Get-ChildItem
+
+      - name: Validate Extension Manifest
+        shell: pwsh
+        run: |
+          if (Test-Path "vss-extension.json") {
+              Write-Host "Extension manifest found"
+              Get-Content "vss-extension.json" | ConvertFrom-Json | Out-Null
+              Write-Host "Extension manifest is valid JSON"
+          }
+          else {
+              throw "vss-extension.json not found"
+          }
