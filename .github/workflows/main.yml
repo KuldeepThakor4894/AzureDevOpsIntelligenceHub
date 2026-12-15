@@ -17,20 +17,18 @@ jobs:
 
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify Repository Files
         shell: pwsh
         run: |
           Write-Host "Repository checkout successful"
-          Write-Host "Project files:"
           Get-ChildItem
 
       - name: Validate Extension Manifest
         shell: pwsh
         run: |
           if (Test-Path "vss-extension.json") {
-              Write-Host "Extension manifest found"
               Get-Content "vss-extension.json" | ConvertFrom-Json | Out-Null
               Write-Host "Extension manifest is valid JSON"
           }
