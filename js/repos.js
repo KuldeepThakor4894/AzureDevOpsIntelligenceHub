@@ -1,11 +1,13 @@
-﻿// Azure DevOps Intelligence Hub - Repositories & Policies Module
+// Azure DevOps Intelligence Hub - Repositories & Policies Module
 window.RepoModule = {
   branches: [],
   filteredBranches: [],
   branchIndex: 0,
   prs: [],
+  filteredPrs: [],
   prIndex: 0,
   policies: [],
+  filteredPolicies: [],
   pageSize: 25,
   currentProject: '',
   currentOrg: '',
@@ -20,6 +22,18 @@ window.RepoModule = {
   prStatusFilterVal: 'all',
   eventsBound: false,
   isLoading: false,
+
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
+  sanitizeUrl(url, fallback = '#') {
+    return window.AzdoSecurity ? window.AzdoSecurity.sanitizeUrl(url, fallback) : (url || fallback);
+  },
+
+  getAuthHeader(pat) {
+    return (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+  },
 
   initEvents() {
     if (this.eventsBound) return;
@@ -53,21 +67,6 @@ window.RepoModule = {
       }
     });
 
-    // Inline Project select change
-    const projectSelect = document.getElementById('repoModProjectSelect');
-    projectSelect?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
-    });
-
-    // Refresh Repos button
-    document.getElementById('btnRefreshRepos')?.addEventListener('click', () => {
-      window.HubApp?.execRepoInspect?.('repositories');
-    });
-
     // Open in ADO button
     document.getElementById('btnOpenRepoInAdo')?.addEventListener('click', () => {
       const org = window.HubApp.getOrg();
@@ -75,9 +74,9 @@ window.RepoModule = {
       if (!org || !project) return;
       const repoVal = document.getElementById('repoSelect')?.value || document.getElementById('repoModRepoSelect')?.value;
       if (repoVal && repoVal !== '-- All Repositories --') {
-        window.open(`https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repoVal)}`, '_blank', 'noopener,noreferrer');
+        window.open(`https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repoVal)}`, '_blank', 'noopener,noreferrer');
       } else {
-        window.open(`https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git`, '_blank', 'noopener,noreferrer');
+        window.open(`https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_git`, '_blank', 'noopener,noreferrer');
       }
     });
 
@@ -90,14 +89,6 @@ window.RepoModule = {
     document.getElementById('policyTypeFilter')?.addEventListener('change', (e) => {
       this.policyTypeFilterVal = e.target.value || 'all';
       this.filterAndRenderPolicies();
-    });
-
-    document.getElementById('policyProjectSelect')?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
     });
 
     // Policies scope sync within Policies view only
@@ -114,10 +105,6 @@ window.RepoModule = {
       }
     });
 
-    document.getElementById('btnRefreshPolicies')?.addEventListener('click', () => {
-      window.HubApp?.execRepoInspect?.('policies');
-    });
-
     // Pull Requests Controls
     document.getElementById('prSearchInput')?.addEventListener('input', (e) => {
       this.prSearchTerm = (e.target.value || '').trim().toLowerCase();
@@ -127,14 +114,6 @@ window.RepoModule = {
     document.getElementById('prStatusFilter')?.addEventListener('change', (e) => {
       this.prStatusFilterVal = e.target.value || 'all';
       this.filterAndRenderPrs();
-    });
-
-    document.getElementById('prProjectSelect')?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
     });
 
     // PRs scope sync within PRs view only
@@ -149,10 +128,6 @@ window.RepoModule = {
       if (prRepoFilterSelect && prRepoFilterSelect.value !== e.target.value) {
         prRepoFilterSelect.value = e.target.value;
       }
-    });
-
-    document.getElementById('btnRefreshPrs')?.addEventListener('click', () => {
-      window.HubApp?.execRepoInspect?.('prs');
     });
   },
 
@@ -216,9 +191,11 @@ window.RepoModule = {
     return p.type?.displayName || 'Branch Protection Policy';
   },
 
-  getMatchingPoliciesForBranch(repoId, branchName, allPolicyConfigs) {
+  getMatchingPoliciesForBranch(repoId, branchName, allPolicyConfigs, defaultBranch = 'refs/heads/main') {
     const fullRef = `refs/heads/${branchName}`.toLowerCase();
     const cleanBranch = branchName.toLowerCase();
+    const defRef = String(defaultBranch || 'refs/heads/main').toLowerCase();
+    const cleanDef = defRef.replace(/^refs\/heads\//, '');
 
     return allPolicyConfigs.filter(p => {
       if (!p.isEnabled) return false;
@@ -234,11 +211,13 @@ window.RepoModule = {
         const matchKind = (sc.matchKind || 'Exact').toLowerCase();
 
         if (matchKind === 'exact') {
+          if (!scopeRef) return true; // Repo-wide scope when refName omitted
           return scopeRef === fullRef || cleanScopeRef === cleanBranch;
         } else if (matchKind === 'prefix') {
+          if (!scopeRef) return true;
           return fullRef.startsWith(scopeRef) || cleanBranch.startsWith(cleanScopeRef);
         } else if (matchKind === 'defaultbranch') {
-          return false;
+          return fullRef === defRef || cleanBranch === cleanDef;
         }
         return scopeRef === fullRef || cleanScopeRef === cleanBranch;
       });
@@ -255,16 +234,18 @@ window.RepoModule = {
       }
     });
 
-    // Populate Repo select dropdowns
+    // Populate Repo select dropdowns cleanly on every project change (no stale cache)
     const repoOptions = ['<option value="">-- Choose Repository --</option>', '<option value="-- All Repositories --">-- All Repositories --</option>']
-      .concat((this.cachedRepos || []).map(r => `<option value="${r.name}">${r.name}</option>`))
+      .concat((this.cachedRepos || []).map(r => `<option value="${this.escapeHtml(r.name)}">${this.escapeHtml(r.name)}</option>`))
       .join('');
     ['repoSelect', 'repoModRepoSelect', 'policyRepoFilterSelect', 'policyRepoSelect', 'prRepoFilterSelect', 'prRepoSelect'].forEach(id => {
       const el = document.getElementById(id);
-      if (el && el.options.length <= 1) {
+      if (el) {
         const curVal = el.value;
         el.innerHTML = repoOptions;
-        if (curVal) el.value = curVal;
+        if (curVal && Array.from(el.options).some(o => o.value === curVal)) {
+          el.value = curVal;
+        }
       }
     });
   },
@@ -282,9 +263,10 @@ window.RepoModule = {
 
   async inspectRepositories(org, project, pat, targetRepoInput, cachedRepos) {
     this.initEvents();
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    this.currentPat = pat;
+    this.currentPat = '';
     this.cachedRepos = cachedRepos || [];
     this.setLoading(true);
 
@@ -308,7 +290,7 @@ window.RepoModule = {
         tbody.innerHTML = `
           <tr>
             <td colspan="8" style="padding: 30px; text-align: center; color: var(--text-muted);">
-              No repositories found for project "${project}".
+              No repositories found for project "${this.escapeHtml(project)}".
             </td>
           </tr>
         `;
@@ -316,7 +298,11 @@ window.RepoModule = {
       return;
     }
 
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = this.getAuthHeader(pat);
+    if (!cleanOrg || !auth) {
+      this.setLoading(false);
+      throw new Error('Authentication session is missing or expired.');
+    }
     let counts = {};
     const now = new Date();
     let allPolicyConfigs = [];
@@ -350,10 +336,10 @@ window.RepoModule = {
           } catch (_) {}
 
           const d = topC?.author?.date ? new Date(topC.author.date) : null;
-          const branchPolicies = this.getMatchingPoliciesForBranch(r.id, bName, allPolicyConfigs);
+          const branchPolicies = this.getMatchingPoliciesForBranch(r.id, bName, allPolicyConfigs, r.defaultBranch || 'refs/heads/main');
 
           const fullCommitId = topC?.commitId || ref.objectId || 'HEAD';
-          const commitWebUrl = r.webUrl ? `${r.webUrl}/commit/${fullCommitId}` : `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/commit/${fullCommitId}`;
+          const commitWebUrl = r.webUrl ? `${r.webUrl}/commit/${encodeURIComponent(fullCommitId)}` : `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/commit/${encodeURIComponent(fullCommitId)}`;
 
           return {
             repo: r.name,
@@ -363,16 +349,16 @@ window.RepoModule = {
             policies: branchPolicies,
             hasPolicy: branchPolicies.length > 0,
             policySummary: branchPolicies.length ? branchPolicies.map(bp => bp.type?.displayName || 'Protected').join(', ') : 'No Policy',
-            author: topC?.author?.name || 'Unknown',
+            author: topC?.author?.name || 'Unavailable',
             authorEmail: topC?.author?.email || '',
-            date: d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A',
-            relativeDate: d ? this.formatRelativeTime(d) : '—',
+            date: d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'Unavailable',
+            relativeDate: d ? this.formatRelativeTime(d) : 'Unavailable',
             rawDate: d,
-            isStale: d ? ((now - d) / (1000 * 60 * 60 * 24)) > 90 : false,
+            isStale: d ? ((now - d) / (1000 * 60 * 60 * 24)) > 90 : null,
             msg: topC?.comment || '',
             commitId: fullCommitId,
             commitUrl: commitWebUrl,
-            url: r.webUrl ? `${r.webUrl}?version=GB${encodeURIComponent(bName)}` : `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}?version=GB${encodeURIComponent(bName)}`,
+            url: r.webUrl ? `${r.webUrl}?version=GB${encodeURIComponent(bName)}` : `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}?version=GB${encodeURIComponent(bName)}`,
             rawRef: ref
           };
         }));
@@ -456,9 +442,10 @@ window.RepoModule = {
 
   async inspectPolicies(org, project, pat, targetRepoInput, cachedRepos) {
     this.initEvents();
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    this.currentPat = pat;
+    this.currentPat = '';
     this.cachedRepos = cachedRepos || [];
     this.setLoading(true);
 
@@ -472,7 +459,11 @@ window.RepoModule = {
       }
     }
 
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = this.getAuthHeader(pat);
+    if (!cleanOrg || !auth) {
+      this.setLoading(false);
+      throw new Error('Authentication session is missing or expired.');
+    }
     let allPolicyConfigs = [];
 
     // Fetch Project-Level Policy Configurations
@@ -514,6 +505,7 @@ window.RepoModule = {
         }
 
         detailedPolicyRows.push({
+          id: p.id || null,
           project: project,
           repo: 'All Repositories',
           branch: 'All Branches',
@@ -550,9 +542,10 @@ window.RepoModule = {
           }
 
           detailedPolicyRows.push({
+            id: p.id || null,
             project: project,
             repo: repoDisplayName,
-            branch: refName || 'All Branches',
+            branch: refName || (sc.matchKind === 'DefaultBranch' ? 'Default Branch' : 'All Branches'),
             policyName: settings.displayName || policyType,
             policyType: policyType,
             policySubtitle: policySubtitle,
@@ -572,14 +565,19 @@ window.RepoModule = {
 
     this.policies = detailedPolicyRows;
 
-    // Branch Policies Summary Cards
+    // Branch Policies Summary Cards (only count enabled policies & accurately evaluate default branch protection)
     const totalPolicies = this.policies.length;
     const activePolicies = this.policies.filter(p => p.isEnabled).length;
     const inactivePolicies = this.policies.filter(p => !p.isEnabled).length;
     const blockingPolicies = this.policies.filter(p => p.isEnabled && p.isBlocking).length;
 
-    const policyBranchesSet = new Set(this.policies.map(p => `${p.repo}#${p.branch}`));
+    const enabledPolicies = this.policies.filter(p => p.isEnabled);
+    const policyBranchesSet = new Set(enabledPolicies.map(p => `${p.repo}#${p.branch}`));
     const protectedBranchesCount = policyBranchesSet.size;
+    const unprotectedDefaultRepos = targetRepos.filter(r => {
+      const defB = (r.defaultBranch || 'refs/heads/main').replace(/^refs\/heads\//, '');
+      return this.getMatchingPoliciesForBranch(r.id, defB, allPolicyConfigs, r.defaultBranch || 'refs/heads/main').length === 0;
+    }).length;
 
     const elPolicyTotal = document.getElementById('policyValTotal');
     if (elPolicyTotal) elPolicyTotal.textContent = totalPolicies;
@@ -602,7 +600,7 @@ window.RepoModule = {
     if (elPolicyProtRatio) elPolicyProtRatio.textContent = `${protectedBranchesCount} Protected`;
 
     const elPolicyUnprot = document.getElementById('policyValUnprotectedBranches');
-    if (elPolicyUnprot) elPolicyUnprot.textContent = Math.max(0, targetRepos.length - protectedBranchesCount);
+    if (elPolicyUnprot) elPolicyUnprot.textContent = unprotectedDefaultRepos;
     const elPolicyUnprotRatio = document.getElementById('policyChipUnprotectedRatio');
     if (elPolicyUnprotRatio) elPolicyUnprotRatio.textContent = `Monitored`;
 
@@ -617,9 +615,10 @@ window.RepoModule = {
 
   async inspectPrs(org, project, pat, targetRepoInput, cachedRepos) {
     this.initEvents();
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    this.currentPat = pat;
+    this.currentPat = '';
     this.cachedRepos = cachedRepos || [];
     this.setLoading(true);
 
@@ -633,20 +632,37 @@ window.RepoModule = {
       }
     }
 
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = this.getAuthHeader(pat);
+    if (!cleanOrg || !auth) {
+      this.setLoading(false);
+      throw new Error('Authentication session is missing or expired.');
+    }
 
-    // Fetch PRs across target repos
+    // Fetch PRs across target repos with $skip pagination (up to 500 per repo)
     const prTasks = targetRepos.map(async (r) => {
       try {
-        const prRes = await window.HubApp.fetchAdo(org, `${encodeURIComponent(project)}/_apis/git/repositories/${r.id}/pullrequests?searchCriteria.status=all&$top=100&api-version=6.0`, auth);
-        return (prRes.value || []).map(pr => {
-          const prWebUrl = pr.url ? pr.url.replace('/_apis/git/repositories/', '/_git/').replace('/pullRequests/', '/pullrequest/') : `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/pullrequest/${pr.pullRequestId}`;
+        let repoPrs = [];
+        let skip = 0;
+        const pageTop = 100;
+        while (skip < 500) {
+          const prRes = await window.HubApp.fetchAdo(
+            cleanOrg,
+            `${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(r.id)}/pullrequests?searchCriteria.status=all&$top=${pageTop}&$skip=${skip}&api-version=6.0`,
+            auth
+          );
+          const batch = prRes?.value || [];
+          repoPrs = repoPrs.concat(batch);
+          if (batch.length < pageTop) break;
+          skip += pageTop;
+        }
+        return repoPrs.map(pr => {
+          const prWebUrl = pr.url ? pr.url.replace('/_apis/git/repositories/', '/_git/').replace('/pullRequests/', '/pullrequest/') : `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/pullrequest/${encodeURIComponent(pr.pullRequestId)}`;
           const isDraft = !!pr.isDraft;
           const statusRaw = (pr.status || 'active').toLowerCase();
           const displayStatus = isDraft ? 'draft' : statusRaw;
           const reviewersList = (pr.reviewers || []).map(rv => rv.displayName).filter(Boolean);
           const reviewersStr = reviewersList.length > 0 ? reviewersList.join(', ') : 'No Reviewers';
-          const lastUpd = pr.lastMergeCommit?.committer?.date || pr.creationDate;
+          const lastUpd = pr.closedDate || pr.lastMergeCommit?.committer?.date || pr.creationDate;
 
           return {
             repo: r.name,
@@ -737,9 +753,11 @@ window.RepoModule = {
       if (elName) elName.textContent = r.name;
       if (elId) elId.textContent = r.id;
       
-      const repoWebUrl = r.webUrl || `https://dev.azure.com/${this.currentOrg}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}`;
+      const fallbackRepoUrl = `https://dev.azure.com/${encodeURIComponent(this.currentOrg)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}`;
+      const repoWebUrl = this.sanitizeUrl(r.webUrl || fallbackRepoUrl, fallbackRepoUrl);
       if (elUrl) {
-        elUrl.innerHTML = `<a href="${repoWebUrl}" target="_blank" rel="noopener noreferrer">${repoWebUrl}</a>`;
+        const safeUrlHtml = this.escapeHtml(repoWebUrl);
+        elUrl.innerHTML = `<a href="${safeUrlHtml}" target="_blank" rel="noopener noreferrer">${safeUrlHtml}</a>`;
       }
       if (elStatus) {
         elStatus.innerHTML = r.isDisabled
@@ -758,15 +776,16 @@ window.RepoModule = {
         }
       });
       if (elCreatedDate) {
-        elCreatedDate.textContent = r.project?.lastUpdateTime ? new Date(r.project.lastUpdateTime).toLocaleDateString() : 'Available via API';
+        elCreatedDate.textContent = r.createdDate ? new Date(r.createdDate).toLocaleDateString() : 'Managed in Azure DevOps';
       }
       if (elLastUpdatedDate) {
         elLastUpdatedDate.textContent = newestDate ? newestDate.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A';
       }
 
       if (elLink) {
+        const safeUrlHtml = this.escapeHtml(repoWebUrl);
         elLink.innerHTML = `
-          <a href="${repoWebUrl}" target="_blank" rel="noopener noreferrer" class="mod-btn-action" style="font-size:11.5px; height:28px;">
+          <a href="${safeUrlHtml}" target="_blank" rel="noopener noreferrer" class="mod-btn-action" style="font-size:11.5px; height:28px;">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
             Open in Azure DevOps
           </a>
@@ -775,9 +794,10 @@ window.RepoModule = {
     } else {
       if (elName) elName.textContent = `All Project Repositories (${targetRepos.length})`;
       if (elId) elId.textContent = 'All Project Scopes';
-      const orgWebUrl = `https://dev.azure.com/${this.currentOrg}/${encodeURIComponent(project)}/_git`;
+      const orgWebUrl = `https://dev.azure.com/${encodeURIComponent(this.currentOrg)}/${encodeURIComponent(project)}/_git`;
       if (elUrl) {
-        elUrl.innerHTML = `<a href="${orgWebUrl}" target="_blank" rel="noopener noreferrer">${orgWebUrl}</a>`;
+        const safeOrgUrl = this.escapeHtml(orgWebUrl);
+        elUrl.innerHTML = `<a href="${safeOrgUrl}" target="_blank" rel="noopener noreferrer">${safeOrgUrl}</a>`;
       }
       if (elStatus) {
         elStatus.innerHTML = `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>All Repositories Active</span>`;
@@ -889,16 +909,20 @@ window.RepoModule = {
     slice.forEach((b, localIdx) => {
       const globalIdx = this.branchIndex + localIdx;
       
-      const healthBadge = b.isStale
-        ? `<span class="badge badge-stale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg>Stale (&gt;90d)</span>`
-        : `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>Active</span>`;
+      const healthBadge = b.isStale === null
+        ? `<span class="badge badge-canceled">Unknown</span>`
+        : (b.isStale
+          ? `<span class="badge badge-stale"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg>Stale (&gt;90d)</span>`
+          : `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>Active</span>`);
 
       const policyBadge = b.hasPolicy
-        ? `<span class="badge badge-succeeded" title="${b.policySummary}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>${b.policies.length} Policy Rules</span>`
+        ? `<span class="badge badge-succeeded" title="${this.escapeHtml(b.policySummary)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>${b.policies.length} Policy Rules</span>`
         : `<span class="badge badge-canceled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="5" y1="12" x2="19" y2="12"></line></svg>No Policy</span>`;
 
       const defaultChip = b.isDefault ? `<span class="badge-default-branch">DEFAULT</span>` : '';
       const shortSha = b.commitId && b.commitId !== 'HEAD' ? b.commitId.substring(0, 7) : 'HEAD';
+      const safeCommitUrl = this.escapeHtml(this.sanitizeUrl(b.commitUrl, '#'));
+      const safeMsg = this.escapeHtml(b.msg || '');
 
       const tr = document.createElement('tr');
       tr.title = 'Click to inspect Branch Policies & Telemetry Blade';
@@ -911,29 +935,32 @@ window.RepoModule = {
               <circle cx="6" cy="18" r="3"></circle>
               <path d="M18 9a9 9 0 0 1-9 9"></path>
             </svg>
-            <code>${b.branch}</code>
+            <code>${this.escapeHtml(b.branch)}</code>
             ${defaultChip}
           </div>
         </td>
-        <td><strong>${b.repo}</strong></td>
+        <td><strong>${this.escapeHtml(b.repo)}</strong></td>
         <td>
-          <a href="${b.commitUrl}" target="_blank" rel="noopener noreferrer" class="commit-hash-link" onclick="event.stopPropagation();" title="View commit in Azure DevOps">
-            ${shortSha}
+          <a href="${safeCommitUrl}" target="_blank" rel="noopener noreferrer" class="commit-hash-link" title="View commit in Azure DevOps">
+            ${this.escapeHtml(shortSha)}
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
           </a>
         </td>
-        <td style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${window.HubApp?.escapeHtml(b.msg) || ''}">
-          ${b.msg || '-'}
+        <td style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeMsg}">
+          ${safeMsg || '-'}
         </td>
-        <td title="${b.authorEmail || ''}">${b.author}</td>
+        <td title="${this.escapeHtml(b.authorEmail || '')}">${this.escapeHtml(b.author)}</td>
         <td>
-          <div>${b.date}</div>
-          <div style="font-size:10.5px; color:var(--text-muted);">${b.relativeDate}</div>
+          <div>${this.escapeHtml(b.date)}</div>
+          <div style="font-size:10.5px; color:var(--text-muted);">${this.escapeHtml(b.relativeDate)}</div>
         </td>
         <td>${policyBadge}</td>
         <td>${healthBadge}</td>
       `;
-      tr.addEventListener('click', () => this.openBranchBlade(globalIdx));
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('a')) return;
+        this.openBranchBlade(globalIdx);
+      });
       tbody.appendChild(tr);
     });
 
@@ -978,6 +1005,7 @@ window.RepoModule = {
       else if (tf === 'unprotected') list = list.filter(p => !p.isEnabled);
     }
 
+    this.filteredPolicies = list;
     const statsEl = document.getElementById('policyTableStats');
     if (statsEl) {
       statsEl.textContent = `Showing ${list.length} of ${this.policies.length} policies`;
@@ -1010,22 +1038,22 @@ window.RepoModule = {
 
       return `
         <tr>
-          <td><strong style="color:var(--text-main);">${p.project}</strong></td>
-          <td><strong>${p.repo}</strong></td>
-          <td><code class="badge badge-purple">${p.branch}</code></td>
+          <td><strong style="color:var(--text-main);">${this.escapeHtml(p.project)}</strong></td>
+          <td><strong>${this.escapeHtml(p.repo)}</strong></td>
+          <td><code class="badge badge-purple">${this.escapeHtml(p.branch)}</code></td>
           <td>
             <div style="display:flex; align-items:center; gap:6px;">
-              <strong style="color:var(--text-main); font-size:12.5px;">${p.policyType}</strong>
-              ${p.id ? `<code style="font-size:10.5px; color:var(--azure-blue); font-weight:600; padding:1px 5px; border-radius:4px; background:var(--azure-surface-alt); border:1px solid var(--azure-border);" title="Policy Configuration ID #${p.id}">#${p.id}</code>` : ''}
+              <strong style="color:var(--text-main); font-size:12.5px;">${this.escapeHtml(p.policyType)}</strong>
+              ${p.id ? `<code style="font-size:10.5px; color:var(--azure-blue); font-weight:600; padding:1px 5px; border-radius:4px; background:var(--azure-surface-alt); border:1px solid var(--azure-border);" title="Policy Configuration ID #${this.escapeHtml(p.id)}">#${this.escapeHtml(p.id)}</code>` : ''}
             </div>
-            ${p.policySubtitle ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${p.policySubtitle}</div>` : ''}
+            ${p.policySubtitle ? `<div style="font-size:11px; color:var(--text-muted); margin-top:2px;">${this.escapeHtml(p.policySubtitle)}</div>` : ''}
           </td>
           <td>${enforcementBadge}</td>
           <td>${statusBadge}</td>
-          <td>${p.minReviewers}</td>
+          <td>${this.escapeHtml(p.minReviewers)}</td>
           <td>${buildBadge}</td>
           <td>${commentBadge}</td>
-          <td style="font-size:12px; color:var(--text-muted);">${p.lastUpdated}</td>
+          <td style="font-size:12px; color:var(--text-muted);">${this.escapeHtml(p.lastUpdated)}</td>
         </tr>
       `;
     }).join('');
@@ -1058,6 +1086,13 @@ window.RepoModule = {
       else list = list.filter(p => p.status === sf);
     }
 
+    this.filteredPrs = list;
+    this.prIndex = 0;
+    this.renderPrs(false);
+  },
+
+  renderPrs(append = false) {
+    const list = this.filteredPrs || this.prs;
     const statsEl = document.getElementById('prTableStats');
     if (statsEl) {
       statsEl.textContent = "Showing " + list.length + " of " + this.prs.length + " pull requests";
@@ -1065,37 +1100,57 @@ window.RepoModule = {
 
     const tbody = document.getElementById('repoPrsTableBody');
     if (!tbody) return;
+    if (!append) tbody.innerHTML = '';
 
     if (list.length === 0) {
       tbody.innerHTML = '<tr><td colspan="11" style="padding: 30px; text-align: center; color: var(--text-muted);">No pull requests match the selected criteria.</td></tr>';
+      document.getElementById('seeMoreRepoPrsContainer')?.classList.add('hidden');
       return;
     }
 
-    tbody.innerHTML = list.map(p => {
-      let statusBadge = '<span class="badge badge-inprogress">' + p.status + '</span>';
+    const slice = list.slice(this.prIndex, this.prIndex + this.pageSize);
+    slice.forEach((p, localIdx) => {
+      const globalIdx = this.prIndex + localIdx;
+      let statusBadge = '<span class="badge badge-inprogress">' + this.escapeHtml(p.status) + '</span>';
       if (p.status === 'completed') statusBadge = '<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>Completed</span>';
       else if (p.status === 'abandoned') statusBadge = '<span class="badge badge-canceled">Abandoned</span>';
       else if (p.status === 'draft' || p.isDraft) statusBadge = '<span class="badge badge-warning">Draft</span>';
       else if (p.status === 'active') statusBadge = '<span class="badge badge-active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>Active</span>';
 
-      return '<tr>' +
-        '<td><a href="' + p.url + '" target="_blank" rel="noopener noreferrer" class="commit-hash-link">#' + p.prId + '</a></td>' +
-        '<td><a href="' + p.url + '" target="_blank" rel="noopener noreferrer" style="font-weight:600; color:var(--text-main);">' + (p.rawTitle || p.title) + '</a></td>' +
-        '<td><strong>' + p.repo + '</strong></td>' +
-        '<td><code>' + p.source + '</code></td>' +
-        '<td><code>' + p.target + '</code></td>' +
-        '<td>' + p.creator + '</td>' +
-        '<td style="font-size:12px;" title="' + p.reviewers + '">' + p.reviewers + '</td>' +
-        '<td style="font-size:12px; color:var(--text-muted);">' + p.createdDate + '</td>' +
-        '<td style="font-size:12px; color:var(--text-muted);">' + p.lastUpdated + '</td>' +
-        '<td>' + statusBadge + '</td>' +
-        '<td style="font-size:12px; color:var(--text-muted);">' + p.completionDate + '</td>' +
-        '</tr>';
-    }).join('');
-  },
+      const safePrUrl = this.escapeHtml(this.sanitizeUrl(p.url, '#'));
+      const safeReviewers = this.escapeHtml(p.reviewers);
 
-  renderPrs(append = false) {
-    this.filterAndRenderPrs();
+      const tr = document.createElement('tr');
+      tr.title = 'Click to inspect Pull Request Blade';
+      tr.style.cursor = 'pointer';
+      tr.innerHTML =
+        '<td><a href="' + safePrUrl + '" target="_blank" rel="noopener noreferrer" class="commit-hash-link">#' + this.escapeHtml(p.prId) + '</a></td>' +
+        '<td><a href="' + safePrUrl + '" target="_blank" rel="noopener noreferrer" style="font-weight:600; color:var(--text-main);">' + this.escapeHtml(p.rawTitle || p.title) + '</a></td>' +
+        '<td><strong>' + this.escapeHtml(p.repo) + '</strong></td>' +
+        '<td><code>' + this.escapeHtml(p.source) + '</code></td>' +
+        '<td><code>' + this.escapeHtml(p.target) + '</code></td>' +
+        '<td>' + this.escapeHtml(p.creator) + '</td>' +
+        '<td style="font-size:12px;" title="' + safeReviewers + '">' + safeReviewers + '</td>' +
+        '<td style="font-size:12px; color:var(--text-muted);">' + this.escapeHtml(p.createdDate) + '</td>' +
+        '<td style="font-size:12px; color:var(--text-muted);">' + this.escapeHtml(p.lastUpdated) + '</td>' +
+        '<td>' + statusBadge + '</td>' +
+        '<td style="font-size:12px; color:var(--text-muted);">' + this.escapeHtml(p.completionDate) + '</td>';
+
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('a')) return;
+        this.openPrBlade(globalIdx);
+      });
+      tbody.appendChild(tr);
+    });
+
+    this.prIndex += slice.length;
+    const rem = list.length - this.prIndex;
+    const moreBtn = document.getElementById('seeMoreRepoPrsContainer');
+    if (moreBtn) {
+      moreBtn.classList.toggle('hidden', rem <= 0);
+      const counter = document.getElementById('repoPrsRemainingCount');
+      if (counter) counter.textContent = rem;
+    }
   },
   openBranchBlade(branchIdx) {
     const list = this.filteredBranches || this.branches;
@@ -1127,11 +1182,11 @@ window.RepoModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">REPOSITORY</span>
-                <span class="blade-kv-value">${b.repo}</span>
+                <span class="blade-kv-value">${this.escapeHtml(b.repo)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">BRANCH REF</span>
-                <span class="blade-kv-value"><code>refs/heads/${b.branch}</code></span>
+                <span class="blade-kv-value"><code>refs/heads/${this.escapeHtml(b.branch)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">HEALTH STATUS</span>
@@ -1143,15 +1198,15 @@ window.RepoModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">LAST COMMIT AUTHOR</span>
-                <span class="blade-kv-value">${b.author}</span>
+                <span class="blade-kv-value">${this.escapeHtml(b.author)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">LAST COMMIT DATE</span>
-                <span class="blade-kv-value">${b.date} (${b.relativeDate})</span>
+                <span class="blade-kv-value">${this.escapeHtml(b.date)} (${this.escapeHtml(b.relativeDate)})</span>
               </div>
               <div class="blade-kv-item" style="grid-column: 1 / -1;">
                 <span class="blade-kv-label">LAST COMMIT MESSAGE</span>
-                <span class="blade-kv-value" style="font-family:'JetBrains Mono'; font-size:12px; background:#080c14; padding:8px 12px; border-radius:4px; border:1px solid #1b2636;">${b.msg || 'No commit message recorded'}</span>
+                <span class="blade-kv-value" style="font-family:'JetBrains Mono'; font-size:12px; background:#080c14; padding:8px 12px; border-radius:4px; border:1px solid #1b2636;">${this.escapeHtml(b.msg || 'No commit message recorded')}</span>
               </div>
             </div>
           </div>
@@ -1175,16 +1230,16 @@ window.RepoModule = {
                 <tbody>
                   ${b.policies.map(p => `
                     <tr>
-                      <td><strong>${p.type?.displayName || 'Branch Policy'}</strong></td>
+                      <td><strong>${this.escapeHtml(p.type?.displayName || 'Branch Policy')}</strong></td>
                       <td><span class="badge ${p.isBlocking ? 'badge-failed' : 'badge-inprogress'}">${p.isBlocking ? 'Blocking (Required)' : 'Optional'}</span></td>
-                      <td>${window.RepoModule.formatPolicyDetails(p)}</td>
+                      <td>${this.escapeHtml(window.RepoModule.formatPolicyDetails(p))}</td>
                     </tr>
                   `).join('')}
                 </tbody>
               </table>
             ` : `
               <p style="font-size:12.5px; color:var(--text-muted);">
-                ⚠️ No branch protection policies are currently attached to <code>${b.branch}</code>. Pull requests may be merged directly without required peer reviews.
+                ⚠️ No branch protection policies are currently attached to <code>${this.escapeHtml(b.branch)}</code>. Pull requests may be merged directly without required peer reviews.
               </p>
             `}
           </div>
@@ -1194,7 +1249,8 @@ window.RepoModule = {
   },
 
   openPrBlade(prIdx) {
-    const p = this.prs[prIdx];
+    const list = this.filteredPrs || this.prs;
+    const p = list[prIdx];
     if (!p) return;
 
     window.BladeController.openBlade({
@@ -1222,27 +1278,27 @@ window.RepoModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">REPOSITORY</span>
-                <span class="blade-kv-value">${p.repo}</span>
+                <span class="blade-kv-value">${this.escapeHtml(p.repo)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">STATUS</span>
-                <span class="blade-kv-value"><span class="badge ${p.status === 'completed' ? 'badge-succeeded' : 'badge-inprogress'}">${p.status}</span></span>
+                <span class="blade-kv-value"><span class="badge ${p.status === 'completed' ? 'badge-succeeded' : 'badge-inprogress'}">${this.escapeHtml(p.status)}</span></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">SOURCE BRANCH</span>
-                <span class="blade-kv-value"><code>${p.source}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(p.source)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">TARGET MERGE BRANCH</span>
-                <span class="blade-kv-value"><code>${p.target}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(p.target)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">AUTHOR / CREATOR</span>
-                <span class="blade-kv-value">${p.creator} (${p.creatorEmail})</span>
+                <span class="blade-kv-value">${this.escapeHtml(p.creator)} (${this.escapeHtml(p.creatorEmail)})</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">CREATION DATE</span>
-                <span class="blade-kv-value">${p.createdDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(p.createdDate)}</span>
               </div>
             </div>
           </div>

@@ -1,0 +1,126 @@
+{
+  "manifestVersion": 1,
+  "id": "azure-devops-intelligence-hub",
+  "version": "2.0.0",
+  "name": "Azure DevOps Intelligence Hub & Executive Insights",
+  "publisher": "your-marketplace-publisher-id",
+  "public": false,
+  "description": "Enterprise Azure DevOps operational telemetry, DORA executive KPIs, DevSecOps posture auditing, branch policy compliance, pipeline build vs. release separation, and authentic sprint analytics.",
+  "categories": [
+    "Azure Pipelines",
+    "Azure Repos",
+    "Azure Boards"
+  ],
+  "tags": [
+    "executive-insights",
+    "dora-metrics",
+    "devsecops",
+    "pipelines",
+    "governance",
+    "branch-policy",
+    "security-audit"
+  ],
+  "targets": [
+    {
+      "id": "Microsoft.VisualStudio.Services"
+    }
+  ],
+  "demands": [
+    "api-version/7.1"
+  ],
+  "scopes": [
+    "vso.code",
+    "vso.build",
+    "vso.release",
+    "vso.work",
+    "vso.graph",
+    "vso.security",
+    "vso.serviceendpoint",
+    "vso.agentpools",
+    "vso.advsec"
+  ],
+  "icons": {
+    "default": "assets/marketplace/logo-128.png"
+  },
+  "screenshots": [
+    {
+      "path": "assets/marketplace/screenshot-landing.png"
+    }
+  ],
+  "content": {
+    "details": {
+      "path": "docs/MARKETPLACE_OVERVIEW.md"
+    },
+    "license": {
+      "path": "docs/TERMS.md"
+    },
+    "privacy": {
+      "path": "docs/PRIVACY.md"
+    }
+  },
+  "links": {
+    "support": {
+      "uri": "https://github.com/KuldeepThakor4894/AzureDevOpsIntelligenceHub/issues"
+    },
+    "repository": {
+      "uri": "https://github.com/KuldeepThakor4894/AzureDevOpsIntelligenceHub"
+    },
+    "issues": {
+      "uri": "https://github.com/KuldeepThakor4894/AzureDevOpsIntelligenceHub/issues"
+    }
+  },
+  "branding": {
+    "color": "#0078d4",
+    "theme": "dark"
+  },
+  "contributions": [
+    {
+      "id": "intelligence-hub-project-nav",
+      "type": "ms.vss-web.hub",
+      "description": "Project-level Azure DevOps Intelligence Hub & Executive Insights",
+      "targets": [
+        "ms.vss-web.project-hub-group"
+      ],
+      "properties": {
+        "name": "Intelligence Hub",
+        "order": 95,
+        "uri": "index.html?embedded=1"
+      }
+    },
+    {
+      "id": "intelligence-hub-org-nav",
+      "type": "ms.vss-web.hub",
+      "description": "Organization-level Executive Insights & Governance Hub",
+      "targets": [
+        "ms.vss-web.collection-admin-hub-group"
+      ],
+      "properties": {
+        "name": "Executive Intelligence Hub",
+        "order": 96,
+        "uri": "index.html?embedded=1"
+      }
+    }
+  ],
+  "files": [
+    {
+      "path": "index.html",
+      "addressable": true
+    },
+    {
+      "path": "css",
+      "addressable": true
+    },
+    {
+      "path": "js",
+      "addressable": true
+    },
+    {
+      "path": "assets",
+      "addressable": true
+    },
+    {
+      "path": "docs",
+      "addressable": true
+    }
+  ]
+}

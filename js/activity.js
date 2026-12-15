@@ -9,11 +9,17 @@ window.ActivityModule = {
   currentProject: '',
   currentOrg: '',
 
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
   async fetch(org, project, pat, query, days, cachedRepos) {
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
     this.currentQuery = (query || '').trim();
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+    if (!cleanOrg || !auth) throw new Error('Authentication session is missing or expired.');
     const qRaw = (query || '').trim().toLowerCase();
 
     // Prepare search tokens (full query, alias before @, individual name words)
@@ -88,16 +94,18 @@ window.ActivityModule = {
         uniqueName = (userObj.uniqueName || userObj.principalName || '').toLowerCase();
       }
 
-      // 1. Direct substring match with full search query
-      if (name && (name.includes(qRaw) || qRaw.includes(name))) return true;
-      if (email && (email.includes(qRaw) || qRaw.includes(email))) return true;
-      if (uniqueName && (uniqueName.includes(qRaw) || qRaw.includes(uniqueName))) return true;
+      // Exact email/UPN match or substring match against full query
+      if (email && email === qRaw) return true;
+      if (uniqueName && uniqueName === qRaw) return true;
+      if (name && name.includes(qRaw)) return true;
+      if (email && email.includes(qRaw)) return true;
+      if (uniqueName && uniqueName.includes(qRaw)) return true;
 
-      // 2. Token match (alias before @, first name, last name)
-      for (const t of qTokens) {
-        if (name && name.includes(t)) return true;
-        if (email && email.includes(t)) return true;
-        if (uniqueName && uniqueName.includes(t)) return true;
+      // Multi-word queries require all tokens >= 3 chars to match (prevents broad 2-char false positives)
+      const significantTokens = qTokens.filter(t => t.length >= 3);
+      if (significantTokens.length > 1) {
+        const hay = `${name} ${email} ${uniqueName}`;
+        return significantTokens.every(t => hay.includes(t));
       }
 
       return false;
@@ -108,7 +116,7 @@ window.ActivityModule = {
 
       const createdDate = pr.creationDate ? new Date(pr.creationDate) : null;
       const closedDate = pr.closedDate ? new Date(pr.closedDate) : null;
-      const effectiveDate = closedDate || createdDate;
+      const effectiveDate = createdDate || closedDate;
 
       if (fromDate && effectiveDate && effectiveDate < fromDate) return;
 
@@ -128,7 +136,7 @@ window.ActivityModule = {
           status: pr.status || 'unknown',
           date: effectiveDate ? effectiveDate.toLocaleDateString() : 'N/A',
           rawDate: effectiveDate ? effectiveDate.getTime() : 0,
-          role: isCreator ? 'Author' : 'Reviewer',
+          role: !qRaw ? 'Participant' : (isCreator ? 'Author' : 'Reviewer'),
           authorName: pr.createdBy?.displayName || 'Unknown',
           authorEmail: pr.createdBy?.uniqueName || '',
           url: pr.url ? pr.url.replace('/_apis/git/repositories/', '/_git/').replace('/pullRequests/', '/pullrequest/') : `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(resolvedRepoName)}/pullrequest/${pr.pullRequestId}`,
@@ -201,7 +209,7 @@ window.ActivityModule = {
                 date: d ? d.toLocaleDateString() : 'N/A',
                 rawDate: d ? d.getTime() : 0,
                 msg: c.comment || '',
-                url: c.remoteUrl || `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/commit/${c.commitId}`,
+                url: c.remoteUrl || `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(r.name)}/commit/${encodeURIComponent(c.commitId || '')}`,
                 rawCommit: c
               });
             }
@@ -239,7 +247,7 @@ window.ActivityModule = {
     const activeReposCount = activeReposSet.size;
 
     const topAuthorsList = Object.entries(authorCounts).sort((a, b) => b[1] - a[1]);
-    const topAuthorStr = topAuthorsList.length > 0 ? `${topAuthorsList[0][0]} (${topAuthorsList[0][1]})` : 'â€”';
+    const topAuthorStr = topAuthorsList.length > 0 ? `${topAuthorsList[0][0]} (${topAuthorsList[0][1]})` : '—';
 
     // Update 6 Dynamic Summary Cards in Module Header
     const elActTotal = document.getElementById('actValTotalCommits');
@@ -297,7 +305,10 @@ window.ActivityModule = {
     window.HubApp.renderChart(chartLabels, chartValues, 'Commits by Contributor');
   },
 
-  filterAndRender() {
+  filterAndRender(term) {
+    if (term !== undefined) {
+      this.searchTerm = String(term || '').trim().toLowerCase();
+    }
     let list = this.allCommits;
 
     if (this.searchTerm) {
@@ -330,7 +341,7 @@ window.ActivityModule = {
     }
 
     if (this.commits.length === 0) {
-      const qText = this.currentQuery ? ` matching "${this.currentQuery}"` : '';
+      const qText = this.currentQuery ? ` matching "${this.escapeHtml(this.currentQuery)}"` : '';
       tbody.innerHTML = `<tr><td colspan="8" style="padding: 36px 16px; text-align: center; color: var(--text-muted); font-size: 13px;">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 28px; height: 28px; margin: 0 auto 10px; display: block; color: var(--azure-blue); opacity: 0.6;"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
         No commits found${qText} in the selected timeframe.
@@ -345,14 +356,16 @@ window.ActivityModule = {
       const globalIdx = this.commitIndex + localIdx;
       const tr = document.createElement('tr');
       tr.title = 'Click to inspect Commit Telemetry Blade';
-      tr.innerHTML = '<td><a href="' + c.url + '" target="_blank" rel="noopener noreferrer" class="commit-hash-link"><code>#' + c.commitId + '</code></a></td>' +
-        '<td style="max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="' + c.msg + '">' + c.msg + '</td>' +
-        '<td><strong>' + c.author + '</strong></td>' +
-        '<td style="font-size:12px; color:var(--text-muted);">' + (c.authorEmail || 'â€”') + '</td>' +
-        '<td><span class="badge badge-purple">' + c.repo + '</span></td>' +
-        '<td><code>' + (c.branch || 'main') + '</code></td>' +
-        '<td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">' + c.date + '</td>' +
-        '<td><a href="' + c.url + '" target="_blank" rel="noopener noreferrer" class="mod-btn-action" style="font-size:11px; height:24px; padding:2px 8px;">View Commit</a></td>';
+      const safeUrl = window.AzdoSecurity ? window.AzdoSecurity.sanitizeUrl(c.url, '#') : (c.url || '#');
+      const safeMsg = this.escapeHtml(c.msg || '');
+      tr.innerHTML = '<td><a href="' + this.escapeHtml(safeUrl) + '" target="_blank" rel="noopener noreferrer" class="commit-hash-link"><code>#' + this.escapeHtml(c.commitId) + '</code></a></td>' +
+        '<td style="max-width:260px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="' + safeMsg + '">' + safeMsg + '</td>' +
+        '<td><strong>' + this.escapeHtml(c.author) + '</strong></td>' +
+        '<td style="font-size:12px; color:var(--text-muted);">' + this.escapeHtml(c.authorEmail || '—') + '</td>' +
+        '<td><span class="badge badge-purple">' + this.escapeHtml(c.repo) + '</span></td>' +
+        '<td><code>' + this.escapeHtml(c.branch || 'main') + '</code></td>' +
+        '<td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">' + this.escapeHtml(c.date) + '</td>' +
+        '<td><a href="' + this.escapeHtml(safeUrl) + '" target="_blank" rel="noopener noreferrer" class="mod-btn-action" style="font-size:11px; height:24px; padding:2px 8px;">View Commit</a></td>';
 
       tr.addEventListener('click', () => this.openCommitBlade(globalIdx));
       tbody.appendChild(tr);
@@ -373,7 +386,7 @@ window.ActivityModule = {
     if (!tbody) return;
 
     if (this.prs.length === 0) {
-      const qText = this.currentQuery ? ` matching "${this.currentQuery}"` : '';
+      const qText = this.currentQuery ? ` matching "${this.escapeHtml(this.currentQuery)}"` : '';
       tbody.innerHTML = `<tr><td colspan="5" style="padding: 24px 16px; text-align: center; color: var(--text-muted); font-size: 12px;">
         No pull requests found${qText} in the selected timeframe.
       </td></tr>`;
@@ -381,17 +394,17 @@ window.ActivityModule = {
     }
 
     tbody.innerHTML = this.prs.map(p => {
-      let statusBadge = `<span class="badge badge-inprogress">${p.status}</span>`;
+      let statusBadge = `<span class="badge badge-inprogress">${this.escapeHtml(p.status)}</span>`;
       if (p.status === 'completed') statusBadge = `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>Completed</span>`;
       if (p.status === 'abandoned') statusBadge = `<span class="badge badge-canceled">Abandoned</span>`;
 
       return `
         <tr>
-          <td><strong>${p.repo}</strong></td>
-          <td><strong>${p.title}</strong></td>
-          <td><code>${p.source} ➔ ${p.target}</code></td>
+          <td><strong>${this.escapeHtml(p.repo)}</strong></td>
+          <td><strong>${this.escapeHtml(p.title)}</strong></td>
+          <td><code>${this.escapeHtml(p.source)} ➔ ${this.escapeHtml(p.target)}</code></td>
           <td>${statusBadge}</td>
-          <td>${p.date}</td>
+          <td>${this.escapeHtml(p.date)}</td>
         </tr>
       `;
     }).join('');
@@ -423,27 +436,27 @@ window.ActivityModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">REPOSITORY</span>
-                <span class="blade-kv-value">${c.repo}</span>
+                <span class="blade-kv-value">${this.escapeHtml(c.repo)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">COMMIT SHA</span>
-                <span class="blade-kv-value"><code>${c.fullCommitId || c.commitId}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(c.fullCommitId || c.commitId)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">AUTHOR</span>
-                <span class="blade-kv-value">${c.author}</span>
+                <span class="blade-kv-value">${this.escapeHtml(c.author)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">EMAIL ADDRESS</span>
-                <span class="blade-kv-value">${c.authorEmail || 'N/A'}</span>
+                <span class="blade-kv-value">${this.escapeHtml(c.authorEmail || 'N/A')}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">COMMIT DATE</span>
-                <span class="blade-kv-value">${c.date}</span>
+                <span class="blade-kv-value">${this.escapeHtml(c.date)}</span>
               </div>
               <div class="blade-kv-item" style="grid-column: 1 / -1;">
                 <span class="blade-kv-label">COMMIT MESSAGE</span>
-                <span class="blade-kv-value" style="font-family:'JetBrains Mono'; font-size:12px; background:#080c14; padding:8px 12px; border-radius:4px; border:1px solid #1b2636;">${c.msg || 'No commit message'}</span>
+                <span class="blade-kv-value" style="font-family:'JetBrains Mono'; font-size:12px; background:#080c14; padding:8px 12px; border-radius:4px; border:1px solid #1b2636;">${this.escapeHtml(c.msg || 'No commit message')}</span>
               </div>
             </div>
           </div>

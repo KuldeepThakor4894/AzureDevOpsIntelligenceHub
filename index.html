@@ -5,11 +5,12 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Microsoft Azure DevOps - Intelligence Hub & Executive Insights</title>
-  <link rel="stylesheet" href="css/styles.css?v=18.3">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="css/styles.css?v=20.0">
+  <script src="js/chart-adapter.js?v=20.0"></script>
 </head>
 
 <body class="theme-light">
+  <a href="#mainDashboard" class="sr-skip-link">Skip to main content</a>
 
   <!-- ==========================================================================
        TOP PORTAL SUITE BAR
@@ -17,7 +18,8 @@
   <header class="azure-portal-header">
     <div class="header-left">
       <!-- Sidebar Toggle / Hamburger Icon -->
-      <button type="button" id="btnToggleSidebar" class="btn-sidebar-toggle hidden" title="Toggle Navigation Menu">
+      <button type="button" id="btnToggleSidebar" class="btn-sidebar-toggle hidden" title="Toggle Navigation Menu"
+        aria-expanded="false" aria-controls="portalSidebar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="3" y1="12" x2="21" y2="12"></line>
           <line x1="3" y1="6" x2="21" y2="6"></line>
@@ -26,7 +28,7 @@
       </button>
 
       <!-- Brand Mark & Logo -->
-      <a href="javascript:void(0)" class="portal-brand" id="btnLogoHome">
+      <a href="#" class="portal-brand" id="btnLogoHome">
         <div class="brand-icon-box">
           <img src="assets/icons/hub_title.png" alt="Azure DevOps Intelligence Hub"
             class="brand-logo-img hub-title-img-light" />
@@ -54,8 +56,9 @@
       </div>
 
       <!-- Theme Switcher (Moon / Sun) -->
-      <button type="button" id="btnThemeToggle" class="portal-tool-btn" title="Toggle Dark / Light Theme">
-        <span id="themeToggleIcon">🌙</span>
+      <button type="button" id="btnThemeToggle" class="portal-tool-btn" title="Toggle Dark / Light Theme"
+        aria-label="Toggle Dark or Light Theme">
+        <span id="themeToggleIcon" aria-hidden="true">🌙</span>
         <span id="themeToggleText" class="btn-label-desktop">Dark Mode</span>
       </button>
 
@@ -103,7 +106,7 @@
           <div class="sidebar-section-title">OVERVIEW</div>
           <ul class="sidebar-menu">
             <li>
-              <a href="javascript:void(0)" class="nav-item active" data-view="dashboard" id="nav-dashboard">
+              <a href="#" class="nav-item active" data-view="dashboard" id="nav-dashboard">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="3" y="3" width="7" height="7"></rect>
                   <rect x="14" y="3" width="7" height="7"></rect>
@@ -111,6 +114,16 @@
                   <rect x="3" y="14" width="7" height="7"></rect>
                 </svg>
                 <span class="nav-label">Dashboard</span>
+              </a>
+            </li>
+            <li>
+              <a href="#" class="nav-item" data-view="executive" id="nav-executive">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="18" y1="20" x2="18" y2="10"></line>
+                  <line x1="12" y1="20" x2="12" y2="4"></line>
+                  <line x1="6" y1="20" x2="6" y2="14"></line>
+                </svg>
+                <span class="nav-label">Executive Insights</span>
               </a>
             </li>
           </ul>
@@ -121,7 +134,7 @@
           <div class="sidebar-section-title">REPOSITORIES</div>
           <ul class="sidebar-menu">
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="repositories" id="nav-repositories">
+              <a href="#" class="nav-item" data-view="repositories" id="nav-repositories">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <line x1="6" y1="3" x2="6" y2="15"></line>
                   <circle cx="18" cy="6" r="3"></circle>
@@ -132,7 +145,7 @@
               </a>
             </li>
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="policies" id="nav-policies">
+              <a href="#" class="nav-item" data-view="policies" id="nav-policies">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                 </svg>
@@ -140,7 +153,7 @@
               </a>
             </li>
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="prs" id="nav-prs">
+              <a href="#" class="nav-item" data-view="prs" id="nav-prs">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="18" cy="18" r="3"></circle>
                   <circle cx="6" cy="6" r="3"></circle>
@@ -158,7 +171,7 @@
           <div class="sidebar-section-title">AUTOMATION & CI/CD</div>
           <ul class="sidebar-menu">
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="pipelines" id="nav-pipelines">
+              <a href="#" class="nav-item" data-view="pipelines" id="nav-pipelines">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polygon points="5 3 19 12 5 21 5 3"></polygon>
                 </svg>
@@ -167,7 +180,7 @@
               </a>
             </li>
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="agentpools" id="nav-agentpools">
+              <a href="#" class="nav-item" data-view="agentpools" id="nav-agentpools">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
                   <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
@@ -178,7 +191,7 @@
               </a>
             </li>
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="serviceconnections" id="nav-serviceconnections">
+              <a href="#" class="nav-item" data-view="serviceconnections" id="nav-serviceconnections">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
                   <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
@@ -194,7 +207,7 @@
           <div class="sidebar-section-title">ACCESS & SECURITY</div>
           <ul class="sidebar-menu">
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="access" id="nav-access">
+              <a href="#" class="nav-item" data-view="access" id="nav-access">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
                   <circle cx="9" cy="7" r="4"></circle>
@@ -205,11 +218,20 @@
               </a>
             </li>
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="activity" id="nav-activity">
+              <a href="#" class="nav-item" data-view="activity" id="nav-activity">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
                 </svg>
                 <span class="nav-label">User Activity & Commits</span>
+              </a>
+            </li>
+            <li>
+              <a href="#" class="nav-item" data-view="devsecops" id="nav-devsecops">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                  <path d="M9 12l2 2 4-4"></path>
+                </svg>
+                <span class="nav-label">DevSecOps Security</span>
               </a>
             </li>
           </ul>
@@ -220,7 +242,7 @@
           <div class="sidebar-section-title">PLANNING</div>
           <ul class="sidebar-menu">
             <li>
-              <a href="javascript:void(0)" class="nav-item" data-view="workitems" id="nav-workitems">
+              <a href="#" class="nav-item" data-view="workitems" id="nav-workitems">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                   <polyline points="14 2 14 8 20 8"></polyline>
@@ -332,29 +354,46 @@
               </div>
               <div>
                 <h2>Connect to Azure DevOps Service</h2>
-                <p>Authenticate with Organization endpoint & Personal Access Token</p>
+                <p>Authenticate with Microsoft Entra ID (Bearer / Extension SDK) or session-only PAT</p>
               </div>
             </div>
-            <label class="remember-creds">
-              <input type="checkbox" id="chkRememberCreds"> Remember Credentials
+            <label class="remember-creds"
+              title="Only the non-secret organization name is remembered; tokens remain strictly in memory for the current session.">
+              <input type="checkbox" id="chkRememberCreds"> Remember Organization
             </label>
+          </div>
+
+          <div id="sdkAuthNotice" class="hidden"
+            style="margin-bottom: 12px; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--azure-blue); background: var(--azure-blue-subtle); font-size: 12.5px;">
+            Azure DevOps Extension Host detected. Host OAuth token authentication is available.
           </div>
 
           <div class="auth-form-grid">
             <div class="form-group">
               <label for="targetOrg">1. Organization Name / URL <span class="req">*</span></label>
-              <input type="text" id="targetOrg" placeholder="e.g. MyAzureOrg or https://dev.azure.com/MyOrg">
+              <input type="text" id="targetOrg" autocomplete="off" spellcheck="false"
+                placeholder="e.g. MyAzureOrg or https://dev.azure.com/MyOrg">
             </div>
 
             <div class="form-group">
-              <label for="targetPat">2. Personal Access Token (PAT) <span class="req">*</span></label>
-              <input type="password" id="targetPat" placeholder="Enter PAT with Code/Build/Graph Read scope">
+              <label for="authModeSelect">2. Authentication Method</label>
+              <select id="authModeSelect" class="portal-select" style="width:100%;">
+                <option value="pat">Personal Access Token (In-Memory Session)</option>
+                <option value="bearer">Microsoft Entra ID OAuth Bearer Token</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="grid-column: 1 / -1;">
+              <label for="targetPat" id="targetPatLabel">3. Access Credential (PAT or Entra ID Bearer Token) <span
+                  class="req">*</span></label>
+              <input type="password" id="targetPat" autocomplete="off" spellcheck="false"
+                placeholder="Enter session credential (never saved to localStorage)">
             </div>
           </div>
 
           <div class="path-preview">
             <span>Active Azure Endpoint:</span>
-            <a id="generatedUrlLink" href="javascript:void(0)">https://dev.azure.com/</a>
+            <a id="generatedUrlLink" href="#" rel="noopener noreferrer">https://dev.azure.com/</a>
           </div>
 
           <div class="auth-actions">
@@ -424,7 +463,12 @@
         </div>
 
         <!-- Status Banner -->
-        <div id="statusBar" class="status-banner hidden"></div>
+        <div id="statusBar" class="status-banner hidden" role="status" aria-live="polite"
+          style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <span id="statusBarText"></span>
+          <button type="button" id="btnStatusRetry" class="mod-btn-action hidden"
+            style="padding:4px 10px; font-size:11.5px; flex-shrink:0;">Retry</button>
+        </div>
 
         <!-- ====================================================================
              MAIN WHITE PORTAL CARD CONTAINER
@@ -557,7 +601,7 @@
               <div class="filter-input-group">
                 <input type="text" id="targetUserQuery" class="portal-text-input"
                   placeholder="e.g. user@domain.com, name or alias (blank for all)">
-                <select id="userTimeframeDays" class="portal-select">
+                <select id="legacyUserTimeframeDays" class="portal-select" aria-label="Legacy Activity Timeframe">
                   <option value="30">Last 30 Days</option>
                   <option value="90" selected>Last 90 Days</option>
                   <option value="180">Last 6 Months</option>
@@ -577,14 +621,15 @@
             <div id="substepPipelines" class="filter-group-row hidden">
               <label for="pipelineRunsTop" class="filter-label">RUNS SCOPE:</label>
               <div class="filter-input-group">
-                <select id="pipelineRunsTop" class="portal-select">
+                <select id="legacyPipelineRunsTop" class="portal-select" aria-label="Legacy Pipeline Runs Scope">
                   <option value="25">Latest 25 Runs</option>
                   <option value="50" selected>Latest 50 Runs</option>
                   <option value="100">Latest 100 Runs</option>
                   <option value="200">Latest 200 Runs</option>
                   <option value="500">Latest 500 Runs</option>
                 </select>
-                <select id="pipelineDeploymentFilter" class="portal-select">
+                <select id="legacyPipelineDeploymentFilter" class="portal-select"
+                  aria-label="Legacy Pipeline Deployment Filter">
                   <option value="all" selected>All Build & Deployments</option>
                   <option value="deployed">Deployment Completed (Passed)</option>
                   <option value="deploy_failed">Deployment Failed</option>
@@ -604,7 +649,7 @@
             <div id="substepWorkItems" class="filter-group-row hidden">
               <label for="targetWorkItemUser" class="filter-label">ASSIGNED USER:</label>
               <div class="filter-input-group">
-                <input type="text" id="targetWorkItemUser" class="portal-text-input"
+                <input type="text" id="legacyTargetWorkItemUser" class="portal-text-input"
                   placeholder="user@domain.com (or blank for all)">
                 <button type="button" id="btnFetchWorkItems" class="btn-portal-primary">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -620,7 +665,7 @@
             <div id="substepAgentPools" class="filter-group-row hidden">
               <label for="agentPoolTypeSelect" class="filter-label">POOL TYPE:</label>
               <div class="filter-input-group">
-                <select id="agentPoolTypeSelect" class="portal-select">
+                <select id="legacyAgentPoolTypeSelect" class="portal-select" aria-label="Legacy Agent Pool Type">
                   <option value="all" selected>All Agent Pools & Queues</option>
                   <option value="hosted">Azure-Hosted (Microsoft)</option>
                   <option value="selfhosted">Self-Hosted Compute</option>
@@ -639,7 +684,7 @@
             <div id="substepServiceConnections" class="filter-group-row hidden">
               <label for="scTypeSelect" class="filter-label">SERVICE TYPE:</label>
               <div class="filter-input-group">
-                <select id="scTypeSelect" class="portal-select">
+                <select id="legacyScTypeSelect" class="portal-select" aria-label="Legacy Service Connection Type">
                   <option value="all" selected>All Connection Types</option>
                   <option value="azurerm">Azure Resource Manager (ARM)</option>
                   <option value="github">GitHub / Git Repositories</option>
@@ -670,7 +715,8 @@
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
               <input type="text" id="tableFilterInput" class="portal-search-input"
-                placeholder="Quick filter displayed rows or search items...">
+                placeholder="Quick filter displayed rows or search items..."
+                aria-label="Filter displayed rows or search items">
             </div>
           </div>
 
@@ -685,7 +731,8 @@
                 <div class="az-dashboard-header-bar">
                   <div class="az-dash-title-group" style="position:relative; z-index:105;">
                     <div class="az-dash-team-picker" id="azDashTeamPicker" role="button" tabindex="0"
-                      title="Click to select Azure DevOps Project">
+                      aria-haspopup="listbox" aria-expanded="false"
+                      title="Click or press Enter to select Azure DevOps Project">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <rect x="3" y="3" width="7" height="7"></rect>
                         <rect x="14" y="3" width="7" height="7"></rect>
@@ -730,15 +777,37 @@
                     <span class="az-last-updated-text" id="dashLastUpdatedText" title="Time of last data refresh">Last
                       updated: —</span>
 
-                    <button type="button" class="az-btn-action" id="btnRefreshDashboard">
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <button type="button" class="az-btn-action" id="btnRefreshDashboard"
+                      title="Refresh overview telemetry from Azure DevOps">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <polyline points="23 4 23 10 17 10"></polyline>
                         <polyline points="1 20 1 14 7 14"></polyline>
                         <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
                       </svg>
                       <span>Refresh</span>
                     </button>
-                    <button type="button" class="az-btn-icon-only" title="Full Screen" id="btnDashFullscreen">
+                    <button type="button" class="az-btn-action" id="btnEditDashboard"
+                      title="Customize visible dashboard widgets">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="3" y="3" width="7" height="7"></rect>
+                        <rect x="14" y="3" width="7" height="7"></rect>
+                        <rect x="14" y="14" width="7" height="7"></rect>
+                        <rect x="3" y="14" width="7" height="7"></rect>
+                      </svg>
+                      <span>Customize</span>
+                    </button>
+                    <button type="button" class="az-btn-icon-only" title="Session &amp; Diagnostics Settings"
+                      id="btnDashSettings" aria-label="Dashboard Diagnostics and Settings">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                        aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path
+                          d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z">
+                        </path>
+                      </svg>
+                    </button>
+                    <button type="button" class="az-btn-icon-only" title="Full Screen" id="btnDashFullscreen"
+                      aria-label="Toggle Full Screen">
                       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                         stroke-width="2">
                         <polyline points="15 3 21 3 21 9"></polyline>
@@ -763,7 +832,7 @@
                   </div>
                   <div class="az-banner-text">
                     <strong>No Azure DevOps Project Selected:</strong>
-                    Click <a href="javascript:void(0)" id="btnBannerSelectProject"
+                    Click <a href="#" id="btnBannerSelectProject"
                       style="color:var(--azure-blue); font-weight:700; text-decoration:underline;">Select a Project</a>
                     above or choose a project from the top bar dropdown to load live sprint metrics, work items,
                     deployments, and team members.
@@ -775,6 +844,11 @@
                   <div class="az-dash-spinner"></div>
                   <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Aggregating
                     project telemetry &amp; live metrics...</div>
+                </div>
+
+                <!-- Critical Alerts Banner -->
+                <div class="az-dash-no-project-banner hidden" id="azDashCriticalAlertsBanner" role="alert"
+                  style="border-color: var(--status-failed, #d13438); background: rgba(209, 52, 56, 0.08); margin-bottom: 14px;">
                 </div>
 
                 <!-- 2. Dynamic Overall Azure DevOps Project Summary Cards (8 Cards Grid) -->
@@ -1044,6 +1118,9 @@
 
                     <div class="az-chart-box" style="height:220px; position:relative;">
                       <canvas id="azDashWorkItemDistCanvas"></canvas>
+                      <div id="azDashWorkItemDistNotice" class="az-empty-dash-state hidden"
+                        style="position:absolute; inset:0; background:var(--azure-surface); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; text-align:center;">
+                      </div>
                     </div>
 
                     <div class="az-legend-row" style="margin-top:12px; justify-content:center; gap:16px;">
@@ -1062,6 +1139,67 @@
                       <div class="az-legend-item">
                         <span class="az-legend-sq" style="background:#107c10;"></span>
                         <span>Closed (<strong id="azLegendWiClosed">0</strong>)</span>
+                      </div>
+                    </div>
+                  </div>
+
+                </div>
+
+                <!-- 3b. Agile Delivery Telemetry (Authentic Sprint Burndown & Cumulative Flow Diagram) -->
+                <div class="az-widget-grid" style="margin-top:16px;">
+
+                  <!-- Visual 2b: Authentic Sprint Burndown (Col 6) -->
+                  <div class="az-widget-card az-widget-col-6" id="widgetSprintBurndown">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" style="margin-right:5px; vertical-align:text-bottom;">
+                            <polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline>
+                            <polyline points="17 18 23 18 23 12"></polyline>
+                          </svg>
+                          <span>Sprint Burndown (Historical Revisions)</span>
+                        </div>
+                        <div class="az-widget-subtitle">Actual daily Remaining Work / Story Points from work item
+                          revisions</div>
+                      </div>
+                      <div class="az-widget-header-tools">
+                        <span class="az-badge-health" id="dashBurndownSprintBadge">No Sprint</span>
+                      </div>
+                    </div>
+
+                    <div class="az-chart-box" style="height:220px; position:relative;">
+                      <canvas id="azDashBurndownCanvas"></canvas>
+                      <div id="azDashBurndownNotice" class="az-empty-dash-state hidden"
+                        style="position:absolute; inset:0; background:var(--azure-surface); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; text-align:center;">
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- Visual 2c: Cumulative Flow Diagram (Col 6) -->
+                  <div class="az-widget-card az-widget-col-6" id="widgetCumulativeFlow">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" style="margin-right:5px; vertical-align:text-bottom;">
+                            <path d="M3 3v18h18"></path>
+                            <path d="M18.7 8l-5.1 5.2-2.8-2.7L7 14.3"></path>
+                          </svg>
+                          <span>Cumulative Flow Diagram (State Transitions)</span>
+                        </div>
+                        <div class="az-widget-subtitle">Authentic daily state counts reconstructed from work item
+                          revisions</div>
+                      </div>
+                      <div class="az-widget-header-tools">
+                        <span class="az-badge-health" id="dashCfdWindowBadge">—</span>
+                      </div>
+                    </div>
+
+                    <div class="az-chart-box" style="height:220px; position:relative;">
+                      <canvas id="azDashCfdCanvas"></canvas>
+                      <div id="azDashCfdNotice" class="az-empty-dash-state hidden"
+                        style="position:absolute; inset:0; background:var(--azure-surface); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; text-align:center;">
                       </div>
                     </div>
                   </div>
@@ -3538,7 +3676,321 @@
               </div>
             </section>
 
+            <!-- =================================================================
+                 VIEW 1b: EXECUTIVE INTELLIGENCE & DORA INSIGHTS
+                 ================================================================= -->
+            <section id="view-executive" class="hidden">
+              <div class="module-container" style="position:relative;">
+                <div id="execLoadingOverlay" class="az-dash-loading-overlay hidden">
+                  <div class="az-dash-spinner"></div>
+                  <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Computing
+                    authentic Executive &amp; DORA telemetry...</div>
+                </div>
 
+                <div class="module-toolbar">
+                  <div class="module-toolbar-left">
+                    <div class="mod-control-group">
+                      <label for="execScopeSelect">Scope:</label>
+                      <select id="execScopeSelect" class="mod-select">
+                        <option value="project" selected>Selected Project</option>
+                        <option value="org">Organization-Wide (Authorized Projects)</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group">
+                      <label for="execDaysSelect">Date Range:</label>
+                      <select id="execDaysSelect" class="mod-select">
+                        <option value="7">Last 7 Days</option>
+                        <option value="14">Last 14 Days</option>
+                        <option value="30" selected>Last 30 Days</option>
+                        <option value="90">Last 90 Days</option>
+                        <option value="custom">Custom Range</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group hidden" id="execCustomRangeGroup">
+                      <label for="execDateFrom">From:</label>
+                      <input type="date" id="execDateFrom" class="mod-input" />
+                      <label for="execDateTo">To:</label>
+                      <input type="date" id="execDateTo" class="mod-input" />
+                    </div>
+                  </div>
+                  <div class="module-toolbar-right" style="gap:8px; flex-wrap:wrap;">
+                    <span class="badge badge-canceled" id="execFreshnessBadge">Not Loaded</span>
+                    <span class="az-last-updated-text" id="execReportTimestamp">Reported: —</span>
+                    <button type="button" id="btnRefreshExecutive" class="btn-portal-primary">Run Executive
+                      Report</button>
+                    <button type="button" id="btnExportExecXlsx" class="mod-btn-action">Export Excel (.xlsx)</button>
+                  </div>
+                </div>
+
+                <!-- 10 Executive KPI Cards -->
+                <div class="module-summary-grid grid-5" id="execSummaryGrid" style="margin-bottom:16px;">
+                  <div class="module-summary-card accent-blue">
+                    <div class="mod-card-header"><span class="mod-card-label">Deployment Frequency</span><span
+                        class="mod-card-badge badge-blue">DORA</span></div>
+                    <div class="mod-card-val" id="execValDeployFreq">—</div>
+                    <div class="mod-card-sub" id="execSubDeployFreq">Successful deployments / period</div>
+                  </div>
+                  <div class="module-summary-card accent-teal">
+                    <div class="mod-card-header"><span class="mod-card-label">Lead Time for Changes</span><span
+                        class="mod-card-badge badge-blue">DORA</span></div>
+                    <div class="mod-card-val" id="execValLeadTime">—</div>
+                    <div class="mod-card-sub">Median commit/build to deploy</div>
+                  </div>
+                  <div class="module-summary-card accent-orange">
+                    <div class="mod-card-header"><span class="mod-card-label">Change Failure Rate</span><span
+                        class="mod-card-badge badge-orange">DORA</span></div>
+                    <div class="mod-card-val" id="execValCfr">—</div>
+                    <div class="mod-card-sub">Failed / evaluated deployments</div>
+                  </div>
+                  <div class="module-summary-card accent-purple">
+                    <div class="mod-card-header"><span class="mod-card-label">Recovery Time (MTTR)</span><span
+                        class="mod-card-badge badge-purple">DORA</span></div>
+                    <div class="mod-card-val" id="execValMttr">—</div>
+                    <div class="mod-card-sub">Mean time failure to recovery</div>
+                  </div>
+                  <div class="module-summary-card accent-green">
+                    <div class="mod-card-header"><span class="mod-card-label">Project Health</span><span
+                        class="mod-card-badge badge-green">Composite</span></div>
+                    <div class="mod-card-val" id="execValHealthScore">—</div>
+                    <div class="mod-card-sub">Mean of available KPIs</div>
+                  </div>
+                  <div class="module-summary-card accent-green">
+                    <div class="mod-card-header"><span class="mod-card-label">Pipeline Success Rate</span><span
+                        class="mod-card-badge badge-green">CI</span></div>
+                    <div class="mod-card-val" id="execValPipeSuccess">—</div>
+                    <div class="mod-card-sub">Succeeded / evaluated builds</div>
+                  </div>
+                  <div class="module-summary-card accent-blue">
+                    <div class="mod-card-header"><span class="mod-card-label">Avg Build Duration</span><span
+                        class="mod-card-badge badge-blue">CI</span></div>
+                    <div class="mod-card-val" id="execValBuildDur">—</div>
+                    <div class="mod-card-sub">Mean completed build time</div>
+                  </div>
+                  <div class="module-summary-card accent-teal">
+                    <div class="mod-card-header"><span class="mod-card-label">Work Items Completed</span><span
+                        class="mod-card-badge badge-blue">Boards</span></div>
+                    <div class="mod-card-val" id="execValWiCompleted">—</div>
+                    <div class="mod-card-sub">Closed / resolved in period</div>
+                  </div>
+                  <div class="module-summary-card accent-purple">
+                    <div class="mod-card-header"><span class="mod-card-label">Branch Policy Compliance</span><span
+                        class="mod-card-badge badge-purple">Governance</span></div>
+                    <div class="mod-card-val" id="execValPolicyCompliance">—</div>
+                    <div class="mod-card-sub">Default branches w/ blocking policy</div>
+                  </div>
+                  <div class="module-summary-card accent-cyan">
+                    <div class="mod-card-header"><span class="mod-card-label">Service Conn. Posture</span><span
+                        class="mod-card-badge badge-blue">Security</span></div>
+                    <div class="mod-card-val" id="execValScPosture">—</div>
+                    <div class="mod-card-sub">Ready, non-expired, restricted/OIDC</div>
+                  </div>
+                </div>
+
+                <!-- Trend Charts -->
+                <div class="az-widget-grid" style="margin-bottom:16px;">
+                  <div class="az-widget-card az-widget-col-6">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Build Duration Trends (Minutes)</div>
+                        <div class="az-widget-subtitle">Daily average completed build duration</div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px;"><canvas id="execDurationTrendCanvas"></canvas></div>
+                  </div>
+                  <div class="az-widget-card az-widget-col-6">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Work Item Completion Trends</div>
+                        <div class="az-widget-subtitle">Daily closed / resolved work items</div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px;"><canvas id="execWiTrendCanvas"></canvas></div>
+                  </div>
+                </div>
+
+                <!-- Drill-Down Project Breakdown Table -->
+                <div class="mod-table-card">
+                  <div class="mod-table-header">
+                    <span>Executive Project Breakdown (Click any row for calculation formula &amp; drill-down)</span>
+                  </div>
+                  <div class="table-responsive">
+                    <table id="execProjectsTable" class="portal-table">
+                      <thead>
+                        <tr>
+                          <th>PROJECT</th>
+                          <th>DEPLOY FREQ</th>
+                          <th>LEAD TIME</th>
+                          <th>CHANGE FAIL RATE</th>
+                          <th>PIPELINE PASS</th>
+                          <th>POLICY COMPLIANCE</th>
+                          <th>ENDPOINT POSTURE</th>
+                          <th>HEALTH</th>
+                        </tr>
+                      </thead>
+                      <tbody id="execProjectsTableBody">
+                        <tr>
+                          <td colspan="8" style="padding:32px; text-align:center; color:var(--text-muted);">Click
+                            <strong>"Run Executive Report"</strong> above to compute project or organization-wide KPIs.
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- =================================================================
+                 VIEW 1c: DEVSECOPS SECURITY INTELLIGENCE
+                 ================================================================= -->
+            <section id="view-devsecops" class="hidden">
+              <div class="module-container" style="position:relative;">
+                <div id="secLoadingOverlay" class="az-dash-loading-overlay hidden">
+                  <div class="az-dash-spinner"></div>
+                  <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Auditing
+                    authorized security integrations, policies &amp; endpoints...</div>
+                </div>
+
+                <div class="module-toolbar">
+                  <div class="module-toolbar-left" style="gap:8px; flex-wrap:wrap;">
+                    <span class="badge badge-blue" id="secAdvSecBadge">AdvSec Status</span>
+                    <span class="badge badge-purple" id="secContainerIacBadge">Container &amp; IaC Status</span>
+                  </div>
+                  <div class="module-toolbar-right" style="gap:8px; flex-wrap:wrap;">
+                    <span class="az-last-updated-text" id="secLastUpdatedText">Audited: —</span>
+                    <button type="button" id="btnRefreshDevSecOps" class="btn-portal-primary">Run Security
+                      Audit</button>
+                  </div>
+                </div>
+
+                <!-- 6 DevSecOps Summary Cards -->
+                <div class="module-summary-grid grid-6" style="margin-bottom:16px;">
+                  <div class="module-summary-card accent-red">
+                    <div class="mod-card-header"><span class="mod-card-label">Critical</span><span
+                        class="mod-card-badge badge-red">Active</span></div>
+                    <div class="mod-card-val" id="secValCritical">—</div>
+                    <div class="mod-card-sub">Critical severity findings</div>
+                  </div>
+                  <div class="module-summary-card accent-red">
+                    <div class="mod-card-header"><span class="mod-card-label">High</span><span
+                        class="mod-card-badge badge-red">Active</span></div>
+                    <div class="mod-card-val" id="secValHigh">—</div>
+                    <div class="mod-card-sub">High severity findings</div>
+                  </div>
+                  <div class="module-summary-card accent-orange">
+                    <div class="mod-card-header"><span class="mod-card-label">Medium</span><span
+                        class="mod-card-badge badge-orange">Active</span></div>
+                    <div class="mod-card-val" id="secValMedium">—</div>
+                    <div class="mod-card-sub">Medium severity findings</div>
+                  </div>
+                  <div class="module-summary-card accent-blue">
+                    <div class="mod-card-header"><span class="mod-card-label">Low</span><span
+                        class="mod-card-badge badge-blue">Active</span></div>
+                    <div class="mod-card-val" id="secValLow">—</div>
+                    <div class="mod-card-sub">Low severity findings</div>
+                  </div>
+                  <div class="module-summary-card accent-green">
+                    <div class="mod-card-header"><span class="mod-card-label">Remediation Rate</span><span
+                        class="mod-card-badge badge-green">Tracking</span></div>
+                    <div class="mod-card-val" id="secValRemediation">—</div>
+                    <div class="mod-card-sub">Fixed / dismissed share</div>
+                  </div>
+                  <div class="module-summary-card accent-purple">
+                    <div class="mod-card-header"><span class="mod-card-label">Branch Compliance</span><span
+                        class="mod-card-badge badge-purple">Repos</span></div>
+                    <div class="mod-card-val" id="secValPolicyCompliance">—</div>
+                    <div class="mod-card-sub">Protected default branches</div>
+                  </div>
+                </div>
+
+                <!-- Charts: Findings by Severity & Vulnerability Trends -->
+                <div class="az-widget-grid" style="margin-bottom:16px;">
+                  <div class="az-widget-card az-widget-col-5">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Findings by Severity</div>
+                        <div class="az-widget-subtitle">Active findings across authorized sources</div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px;"><canvas id="secSeverityCanvas"></canvas></div>
+                  </div>
+                  <div class="az-widget-card az-widget-col-7">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Vulnerability &amp; Remediation Trends</div>
+                        <div class="az-widget-subtitle">Authentic dated detections vs fixes</div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px; position:relative;">
+                      <canvas id="secTrendCanvas"></canvas>
+                      <div id="secTrendNotice" class="az-empty-dash-state hidden"
+                        style="position:absolute; inset:0; background:var(--azure-surface); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; text-align:center;">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Evidence-Based Recommendations -->
+                <div class="mod-table-card" style="margin-bottom:16px;">
+                  <div class="mod-table-header"><span>Evidence-Based Security Recommendations</span></div>
+                  <div id="secRecommendationsList" style="max-height:240px; overflow-y:auto;">
+                    <div style="padding:16px; color:var(--text-muted); font-size:12.5px;">Run Security Audit to generate
+                      evidence-based recommendations from authorized integrations.</div>
+                  </div>
+                </div>
+
+                <!-- Filter Toolbar & Findings Table -->
+                <div class="mod-table-toolbar">
+                  <div class="mod-search-input-wrap">
+                    <input type="text" id="secSearchInput" class="mod-input"
+                      placeholder="Search findings, resources, or scanners..." aria-label="Search security findings" />
+                  </div>
+                  <div class="mod-toolbar-right" style="gap:8px;">
+                    <select id="secSeverityFilter" class="mod-select" aria-label="Filter by severity">
+                      <option value="all">All Severities</option>
+                      <option value="critical">Critical</option>
+                      <option value="high">High</option>
+                      <option value="medium">Medium</option>
+                      <option value="low">Low</option>
+                    </select>
+                    <select id="secDomainFilter" class="mod-select" aria-label="Filter by security domain">
+                      <option value="all">All Security Domains</option>
+                      <option value="Branch Protection">Branch Protection</option>
+                      <option value="Service Connection">Service Connection Risks</option>
+                      <option value="Secret">Secret Scanning</option>
+                      <option value="Dependency">Dependency Vulnerabilities</option>
+                      <option value="SAST">SAST (Code Analysis)</option>
+                      <option value="Container">Container Vulnerabilities</option>
+                      <option value="IaC">IaC Security</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="mod-table-card">
+                  <div class="table-responsive">
+                    <table id="secFindingsTable" class="portal-table">
+                      <thead>
+                        <tr>
+                          <th>SEVERITY</th>
+                          <th>DOMAIN</th>
+                          <th>FINDING</th>
+                          <th>RESOURCE</th>
+                          <th>STATUS</th>
+                          <th>SOURCE</th>
+                        </tr>
+                      </thead>
+                      <tbody id="secFindingsTableBody">
+                        <tr>
+                          <td colspan="6" style="padding:32px; text-align:center; color:var(--text-muted);">Click
+                            <strong>"Run Security Audit"</strong> above to inspect branch protection, service connection
+                            risks, and authorized security integrations.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
 
           </div>
 
@@ -3561,35 +4013,78 @@
   <!-- ==========================================================================
        FEEDBACK MODAL DIALOG
        ========================================================================== -->
-  <div id="feedbackModal" class="modal-backdrop hidden">
+  <div id="feedbackModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="feedbackModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <svg class="modal-icon-svg text-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="modal-icon-svg text-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true">
           <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
         </svg>
-        <h3>Send Feedback</h3>
+        <h3 id="feedbackModalTitle">Send Feedback</h3>
       </div>
-      <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">We'd love to hear your thoughts or
-        suggestions for the Azure DevOps Intelligence Hub.</p>
-      <textarea id="feedbackComment" class="portal-text-input" rows="4"
-        placeholder="Type your feedback or feature request here..."></textarea>
+      <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">Export sanitized diagnostic feedback
+        (credentials and secrets are automatically redacted) or open an issue report.</p>
+      <textarea id="feedbackComment" class="portal-text-input" rows="4" aria-label="Feedback or feature request comment"
+        placeholder="Describe your feedback, bug report, or feature request (min 10 characters)..."></textarea>
+      <div id="feedbackStatusMsg" class="hidden" role="alert" style="font-size:12px; margin-top:8px;"></div>
       <div class="modal-actions" style="margin-top: 16px;">
         <button type="button" id="btnFeedbackCancel" class="btn-secondary">Cancel</button>
-        <button type="button" id="btnFeedbackSubmit" class="btn-portal-primary">Submit Feedback</button>
+        <button type="button" id="btnFeedbackSubmit" class="btn-portal-primary">Export Feedback Report</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dashboard Widget Customization Modal -->
+  <div id="dashEditModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="dashEditModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <svg class="modal-icon-svg text-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7"></rect>
+          <rect x="14" y="3" width="7" height="7"></rect>
+          <rect x="14" y="14" width="7" height="7"></rect>
+          <rect x="3" y="14" width="7" height="7"></rect>
+        </svg>
+        <h3 id="dashEditModalTitle">Customize Overview Widgets</h3>
+      </div>
+      <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 12px;">Choose which dashboard widgets appear
+        in your Project Overview. Preferences save locally per browser.</p>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:16px; font-size:13px;">
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetPipelineHealth" checked> Pipeline Health Chart</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetWorkItemDist" checked> Work Item Distribution</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetSprintBurndown" checked> Sprint Burndown</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetCumulativeFlow" checked> Cumulative Flow</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetOpenPrTable" checked> Open Pull Requests</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetRecentActivity" checked> Recent Activity</label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btnDashEditReset" class="btn-secondary">Reset Defaults</button>
+        <button type="button" id="btnDashEditCancel" class="btn-secondary">Cancel</button>
+        <button type="button" id="btnDashEditSave" class="btn-portal-primary">Apply Layout</button>
       </div>
     </div>
   </div>
 
   <!-- Input Validation Modal -->
-  <div id="validationModal" class="modal-backdrop hidden">
+  <div id="validationModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="validationModalTitle">
     <div class="modal-card">
       <div class="modal-header">
-        <svg class="modal-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg class="modal-icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true">
           <circle cx="12" cy="12" r="10"></circle>
           <line x1="12" y1="8" x2="12" y2="12"></line>
           <line x1="12" y1="16" x2="12.01" y2="16"></line>
         </svg>
-        <h3>Configuration Notice</h3>
+        <h3 id="validationModalTitle">Configuration Notice</h3>
       </div>
       <p id="modalMessage"></p>
       <div class="modal-actions">
@@ -3659,8 +4154,8 @@
     </div>
 
     <!-- Blade Tabs Navigation -->
-    <div class="blade-tabs" id="bladeTabsContainer">
-      <button type="button" class="blade-tab-btn active" data-tab="overview">
+    <div class="blade-tabs" id="bladeTabsContainer" role="tablist" aria-label="Inspection Blade Sections">
+      <button type="button" class="blade-tab-btn active" data-tab="overview" role="tab" aria-selected="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
         </svg>
@@ -3695,6 +4190,7 @@
   </aside>
 
   <!-- Modular Scripts -->
+  <script src="js/security.js?v=20.0"></script>
   <script src="js/repos.js?v=19.6"></script>
   <script src="js/access.js?v=19.6"></script>
   <script src="js/activity.js?v=19.6"></script>
@@ -3703,7 +4199,10 @@
   <script src="js/agentpools.js?v=19.6"></script>
   <script src="js/serviceconnections.js?v=19.6"></script>
   <script src="js/dashboard.js?v=19.6"></script>
-  <script src="js/app.js?v=19.6"></script>
+  <script src="js/executive.js?v=20.0"></script>
+  <script src="js/devsecops.js?v=20.0"></script>
+  <script src="js/ext-sdk-adapter.js?v=20.0"></script>
+  <script src="js/app.js?v=20.0"></script>
 </body>
 
 </html>

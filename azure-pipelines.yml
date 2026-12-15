@@ -1,0 +1,167 @@
+# Azure DevOps Multistage CI/CD Pipeline for Marketplace Extension Publishing
+# Validates, runs automated browser tests & security scans, packages VSIX, publishes privately for beta validation,
+# and requires manual environment approval before any public Visual Studio Marketplace release.
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - docs/**
+      - CHANGELOG.md
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  extensionVersionPrefix: '2.0'
+  publisherId: '$(MARKETPLACE_PUBLISHER_ID)'
+  extensionId: 'azure-devops-intelligence-hub'
+  shareWithOrgs: '$(BETA_TEST_ORGS)'
+
+stages:
+  - stage: ValidateAndTest
+    displayName: '1. Static Security Scan & Automated Browser Suite'
+    jobs:
+      - job: SecurityAndTests
+        displayName: 'Verify Security Hygiene, Manifest & Headless Edge Suite'
+        pool:
+          vmImage: 'windows-latest'
+        steps:
+          - checkout: self
+
+          - powershell: |
+              $ErrorActionPreference = 'Stop'
+              Write-Host "Checking for forbidden persistent credential keys or external CDN scripts..."
+              $badPatterns = Select-String -Path "index.html","js\*.js" -Pattern "localStorage\.(setItem|getItem)\s*\(\s*['""]ado_pat|cdn\.jsdelivr\.net|javascript:void\(0\)" -SimpleMatch:$false
+              if ($badPatterns) {
+                $badPatterns | Format-Table Filename, LineNumber, Line
+                throw "Security gate failed: forbidden pattern detected in source files."
+              }
+
+              Write-Host "Validating vss-extension.json JSON syntax and scopes..."
+              $manifest = Get-Content "vss-extension.json" -Raw | ConvertFrom-Json
+              if ($manifest.public -ne $false) {
+                throw "Safety gate: vss-extension.json must keep public=false in source control; public flag is only toggled at approved release stage."
+              }
+              if (-not $manifest.scopes -or $manifest.scopes.Count -eq 0) {
+                throw "Manifest must declare explicit least-privilege scopes."
+              }
+            displayName: 'Static Security & Manifest Compliance Check'
+
+          - powershell: |
+              $ErrorActionPreference = 'Stop'
+              powershell -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
+            displayName: 'Execute Automated Phase 1-8 Headless Edge Test Suite'
+
+  - stage: PackageVSIX
+    displayName: '2. Version & Package Extension VSIX'
+    dependsOn: ValidateAndTest
+    condition: succeeded()
+    jobs:
+      - job: CreateVsixPackage
+        displayName: 'Build Versioned .vsix Artifact'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+
+          - task: NodeTool@0
+            inputs:
+              versionSpec: '20.x'
+            displayName: 'Setup Node.js 20.x'
+
+          - script: |
+              npm install -g tfx-cli
+            displayName: 'Install TFS Cross-Platform CLI (tfx)'
+
+          - script: |
+              mkdir -p "$(Build.ArtifactStagingDirectory)/vsix"
+              BUILD_VER="$(extensionVersionPrefix).$(Build.BuildId)"
+              tfx extension create \
+                --manifest-globs vss-extension.json \
+                --publisher "$(publisherId)" \
+                --override "{\"version\": \"$BUILD_VER\", \"public\": false}" \
+                --output-path "$(Build.ArtifactStagingDirectory)/vsix"
+            displayName: 'Package Private Beta VSIX'
+
+          - publish: '$(Build.ArtifactStagingDirectory)/vsix'
+            artifact: vsix-package
+            displayName: 'Publish VSIX Build Artifact'
+
+  - stage: PublishPrivateBeta
+    displayName: '3. Private Marketplace Beta Publish'
+    dependsOn: PackageVSIX
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: PublishPrivate
+        displayName: 'Publish & Share Privately to Beta Organizations'
+        environment: 'marketplace-private-beta'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: vsix-package
+                - task: NodeTool@0
+                  inputs:
+                    versionSpec: '20.x'
+                - script: |
+                    npm install -g tfx-cli
+                    VSIX_FILE=$(find "$(Pipeline.Workspace)/vsix-package" -name "*.vsix" | head -n 1)
+                    echo "Publishing private VSIX: $VSIX_FILE"
+                    tfx extension publish \
+                      --vsix "$VSIX_FILE" \
+                      --token "$(VS_MARKETPLACE_PAT)" \
+                      --share-with $(shareWithOrgs)
+                  displayName: 'Publish Private VSIX with TFX'
+
+  - stage: IntegrationValidation
+    displayName: '4. Post-Publish Private Integration Validation'
+    dependsOn: PublishPrivateBeta
+    condition: succeeded()
+    jobs:
+      - job: VerifyPrivateListing
+        displayName: 'Verify Extension Query & Valid Metadata'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: |
+              npm install -g tfx-cli
+              tfx extension show \
+                --publisher "$(publisherId)" \
+                --extension-id "$(extensionId)" \
+                --token "$(VS_MARKETPLACE_PAT)"
+            displayName: 'Confirm Extension Visibility in Private Org'
+
+  - stage: ControlledPublicPublish
+    displayName: '5. Controlled Public Marketplace Release'
+    dependsOn: IntegrationValidation
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: PublishPublic
+        displayName: 'Publish Publicly (Requires Explicit Manual Approval)'
+        # Configure Manual Approval Check on Azure DevOps Environment 'marketplace-production-public'
+        environment: 'marketplace-production-public'
+        pool:
+          vmImage: 'ubuntu-latest'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: vsix-package
+                - script: |
+                    npm install -g tfx-cli
+                    BUILD_VER="$(extensionVersionPrefix).$(Build.BuildId)"
+                    VSIX_FILE=$(find "$(Pipeline.Workspace)/vsix-package" -name "*.vsix" | head -n 1)
+                    tfx extension publish \
+                      --vsix "$VSIX_FILE" \
+                      --token "$(VS_MARKETPLACE_PAT)" \
+                      --override "{\"public\": true}"
+                  displayName: 'Promote Validated Extension to Public Marketplace'

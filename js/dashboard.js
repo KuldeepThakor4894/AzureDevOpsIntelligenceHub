@@ -6,18 +6,18 @@ window.DashboardModule = {
   currentTimeRange: '7d', // '24h' | '7d' | '30d'
   pipelineHealthChart: null,
   workItemDistChart: null,
+  burndownChart: null,
+  cfdChart: null,
   eventsBound: false,
   cachedProjects: [],
   lastPipelineHealth: null,
   lastWorkItemDist: null,
+  lastBurndownData: null,
+  lastCfdData: null,
   isLoading: false,
 
   escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str || '');
   },
 
   formatRelativeTime(dateInput) {
@@ -48,9 +48,14 @@ window.DashboardModule = {
   },
 
   getAuthHeader() {
-    const pat = (this.currentPat || '').trim();
-    if (!pat) return '';
-    return pat.startsWith('Basic ') ? pat : 'Basic ' + btoa(':' + pat);
+    if (window.AzdoSecurity) {
+      const h = window.AzdoSecurity.getAuthHeader();
+      if (h) return h;
+    }
+    if (window.HubApp && typeof window.HubApp.getAuthHeader === 'function') {
+      return window.HubApp.getAuthHeader();
+    }
+    return '';
   },
 
   setLoading(show) {
@@ -72,15 +77,37 @@ window.DashboardModule = {
   },
 
   async fetchApi(urlPath, options = {}) {
-    const org = this.currentOrg;
+    const rawOrg = this.currentOrg;
+    const org = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(rawOrg) : rawOrg;
     const auth = this.getAuthHeader();
     if (!org || !auth) return null;
 
-    try {
-      const fullUrl = urlPath.startsWith('http')
-        ? urlPath
-        : `https://dev.azure.com/${org}/${urlPath}`;
+    const fullUrl = urlPath.startsWith('http')
+      ? urlPath
+      : `https://dev.azure.com/${encodeURIComponent(org)}/${String(urlPath).replace(/^\/+/, '')}`;
 
+    if (window.AzdoEnterpriseClient) {
+      try {
+        return await window.AzdoEnterpriseClient.fetchJson(fullUrl, {
+          method: options.method || 'GET',
+          org,
+          project: this.currentProject || '*',
+          userId: window.HubApp?.currentUser?.id || 'active',
+          headers: {
+            'Authorization': auth,
+            ...(options.headers || {})
+          },
+          body: options.body,
+          bypassCache: !!options.bypassCache,
+          useCache: options.useCache !== false
+        });
+      } catch (_) {
+        return null;
+      }
+    }
+
+    const controller = window.AzdoSecurity?.AuthManager?.registerAbortController();
+    try {
       const fetchOptions = {
         method: options.method || 'GET',
         headers: {
@@ -89,12 +116,13 @@ window.DashboardModule = {
           ...(options.body ? { 'Content-Type': 'application/json' } : {}),
           ...(options.headers || {})
         },
+        signal: controller ? controller.signal : undefined,
         ...(options.body ? { body: options.body } : {})
       };
 
       const res = await fetch(fullUrl, fetchOptions);
 
-      if (!res.ok) {
+      if (res.status === 203 || res.status === 401 || !res.ok) {
         return null;
       }
 
@@ -106,13 +134,20 @@ window.DashboardModule = {
       return await res.json();
     } catch (err) {
       return null;
+    } finally {
+      window.AzdoSecurity?.AuthManager?.releaseAbortController(controller);
     }
   },
 
   reset() {
     this.currentProject = '';
+    this.currentOrg = '';
+    this.currentPat = '';
+    this.cachedProjects = [];
     this.lastPipelineHealth = null;
     this.lastWorkItemDist = null;
+    this.lastBurndownData = null;
+    this.lastCfdData = null;
 
     // Destroy active charts
     if (this.pipelineHealthChart) {
@@ -123,15 +158,26 @@ window.DashboardModule = {
       this.workItemDistChart.destroy();
       this.workItemDistChart = null;
     }
+    if (this.burndownChart) {
+      this.burndownChart.destroy();
+      this.burndownChart = null;
+    }
+    if (this.cfdChart) {
+      this.cfdChart.destroy();
+      this.cfdChart = null;
+    }
 
     // Clear chart canvases
-    ['azDashPipelineHealthCanvas', 'azDashWorkItemDistCanvas'].forEach(id => {
+    ['azDashPipelineHealthCanvas', 'azDashWorkItemDistCanvas', 'azDashBurndownCanvas', 'azDashCfdCanvas'].forEach(id => {
       const c = document.getElementById(id);
       if (c) {
         const ctx = c.getContext('2d');
         if (ctx) ctx.clearRect(0, 0, c.width, c.height);
       }
     });
+    document.getElementById('azDashWorkItemDistNotice')?.classList.add('hidden');
+    document.getElementById('azDashBurndownNotice')?.classList.add('hidden');
+    document.getElementById('azDashCfdNotice')?.classList.add('hidden');
 
     // Reset 8 Summary Cards
     ['dashValTotalProjects', 'dashValTotalRepos', 'dashValTotalPipelines', 'dashValTotalBuilds',
@@ -260,14 +306,26 @@ window.DashboardModule = {
   },
 
   async init(org, project, pat) {
-    if (!org || !project || !pat) {
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg || !project) {
       this.reset();
       return;
     }
+    if (pat && pat !== '[SESSION]' && window.AzdoSecurity?.AuthManager && !window.AzdoSecurity.AuthManager.isAuthenticated()) {
+      window.AzdoSecurity.AuthManager.setSession({ org: cleanOrg, token: pat, authType: 'pat' });
+    }
+    if (!this.getAuthHeader()) {
+      this.reset();
+      return;
+    }
+    if (window.HubApp && typeof window.HubApp.isUserAuthorizedForProject === 'function' && window.HubApp.cachedProjects?.length && !window.HubApp.isUserAuthorizedForProject(project)) {
+      this.reset();
+      throw new Error(`Access Denied: Not authorized for project "${project}".`);
+    }
 
-    this.currentOrg = org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    this.currentPat = pat;
+    this.currentPat = '';
 
     const cleanProject = project.trim();
 
@@ -306,7 +364,7 @@ window.DashboardModule = {
         } catch (e) { }
       }
       const elDashProjects = document.getElementById('dashValTotalProjects');
-      if (elDashProjects) elDashProjects.textContent = projectsCount > 0 ? projectsCount.toLocaleString() : '1';
+      if (elDashProjects) elDashProjects.textContent = projectsCount > 0 ? projectsCount.toLocaleString() : '—';
 
       // Concurrently aggregate all Project Overview Metrics
       await Promise.allSettled([
@@ -332,34 +390,54 @@ window.DashboardModule = {
   // 1. Work Items Overview (WIQL & Status Distribution & P1 Bugs)
   async loadWorkItemsOverview(cleanProject, criticalAlerts) {
     try {
-      const wiqlQuery = {
-        query: `SELECT [System.Id], [System.WorkItemType], [System.State], [System.Title], [System.AssignedTo], [System.ChangedDate], [Microsoft.VSTS.Common.Severity], [Microsoft.VSTS.Common.Priority] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC`
-      };
+      const escapedProj = cleanProject.replace(/'/g, "''");
+      const wiqlUrls = [
+        `${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=100&api-version=7.1`,
+        `${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=100&api-version=6.0`
+      ];
+      // Progressive WIQL queries: date-bounded first to avoid VS402337 (>20,000 items), then full project
+      const candidateQueries = [
+        `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.ChangedDate] >= @today - 180 ORDER BY [System.ChangedDate] DESC`,
+        `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.ChangedDate] DESC`,
+        `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${escapedProj}' AND [System.ChangedDate] >= @today - 30 ORDER BY [System.ChangedDate] DESC`,
+        `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${escapedProj}' ORDER BY [System.ChangedDate] DESC`
+      ];
 
-      const wiqlUrl = `${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=100&api-version=6.0`;
-      let wiqlRes = await this.fetchApi(wiqlUrl, {
-        method: 'POST',
-        body: JSON.stringify(wiqlQuery)
-      });
-
-      if (!wiqlRes || !wiqlRes.workItems || wiqlRes.workItems.length === 0) {
-        const fallbackWiql = {
-          query: `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = '${cleanProject.replace(/'/g, "''")}' ORDER BY [System.ChangedDate] DESC`
-        };
-        wiqlRes = await this.fetchApi(wiqlUrl, {
-          method: 'POST',
-          body: JSON.stringify(fallbackWiql)
-        });
+      let wiqlRes = null;
+      for (const qText of candidateQueries) {
+        for (const wUrl of wiqlUrls) {
+          const res = await this.fetchApi(wUrl, {
+            method: 'POST',
+            body: JSON.stringify({ query: qText })
+          });
+          if (res && Array.isArray(res.workItems)) {
+            wiqlRes = res;
+            if (res.workItems.length > 0) break;
+          }
+        }
+        if (wiqlRes && wiqlRes.workItems.length > 0) break;
       }
 
       const workItemIds = (wiqlRes?.workItems || []).slice(0, 100).map(w => w.id);
       let fullWorkItems = [];
 
       if (workItemIds.length > 0) {
+        const fieldsList = [
+          'System.Id', 'System.WorkItemType', 'System.State', 'System.Title',
+          'System.AssignedTo', 'System.ChangedDate', 'System.CreatedDate', 'System.IterationPath',
+          'Microsoft.VSTS.Common.Severity', 'Microsoft.VSTS.Common.Priority', 'Microsoft.VSTS.Common.ClosedDate',
+          'Microsoft.VSTS.Scheduling.RemainingWork', 'Microsoft.VSTS.Scheduling.StoryPoints', 'Microsoft.VSTS.Scheduling.Effort'
+        ].join(',');
+
         for (let i = 0; i < workItemIds.length; i += 50) {
           const chunk = workItemIds.slice(i, i + 50);
-          const batchUrl = `${encodeURIComponent(cleanProject)}/_apis/wit/workitems?ids=${chunk.join(',')}&$expand=all&api-version=6.0`;
-          const bData = await this.fetchApi(batchUrl);
+          let bData = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/wit/workitems?ids=${chunk.join(',')}&fields=${fieldsList}&errorPolicy=omit&api-version=7.1`);
+          if (!bData?.value) {
+            bData = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/wit/workitems?ids=${chunk.join(',')}&$expand=all&errorPolicy=omit&api-version=6.0`);
+          }
+          if (!bData?.value) {
+            bData = await this.fetchApi(`_apis/wit/workitems?ids=${chunk.join(',')}&fields=${fieldsList}&errorPolicy=omit&api-version=7.1`);
+          }
           if (bData?.value) {
             fullWorkItems.push(...bData.value);
           }
@@ -371,6 +449,7 @@ window.DashboardModule = {
       let closedCount = 0;
       let newCount = 0;
       let testingCount = 0;
+      let removedCount = 0;
 
       const typeDistribution = { Stories: 0, Tasks: 0, Bugs: 0, Other: 0 };
 
@@ -381,17 +460,25 @@ window.DashboardModule = {
         const severity = String(f['Microsoft.VSTS.Common.Severity'] || '').toLowerCase();
         const priority = Number(f['Microsoft.VSTS.Common.Priority']) || 0;
 
+        const isRemoved = state === 'removed';
+        if (isRemoved) {
+          removedCount++;
+          return;
+        }
+
         const isClosed = state === 'closed' || state === 'done' || state === 'resolved' || state === 'completed';
         const isBug = type.includes('bug') || type.includes('defect');
 
         if (isBug) {
           typeDistribution.Bugs++;
           if (!isClosed) {
-            // Count High-Priority / P1 bugs
-            if (severity.includes('1') || severity.includes('critical') || priority === 1) {
+            const isHighPri = priority === 1 || priority === 2 ||
+              severity.includes('1') || severity.includes('2') ||
+              severity.includes('critical') || severity.includes('high');
+            if (priority === 1 || severity.includes('1') || severity.includes('critical')) {
               criticalAlerts.p1BugsCount++;
-              highPriBugsCount++;
-            } else {
+            }
+            if (isHighPri) {
               highPriBugsCount++;
             }
           }
@@ -409,18 +496,17 @@ window.DashboardModule = {
           newCount++;
         } else if (state.includes('test') || state.includes('review') || state.includes('qa')) {
           testingCount++;
-          activeCount++;
         } else {
           activeCount++;
         }
       });
 
-      const totalScope = fullWorkItems.length;
+      const totalScope = fullWorkItems.length - removedCount;
       const completionPct = totalScope > 0 ? Math.round((closedCount / totalScope) * 100) : 0;
 
       // Update KPI Card 1
       const elActive = document.getElementById('dashKpiActiveWorkItems');
-      if (elActive) elActive.textContent = activeCount.toLocaleString();
+      if (elActive) elActive.textContent = (activeCount + testingCount).toLocaleString();
 
       const elTotalBadge = document.getElementById('dashKpiTotalScopeBadge');
       if (elTotalBadge) elTotalBadge.textContent = `${totalScope} items`;
@@ -438,9 +524,9 @@ window.DashboardModule = {
       const elDashWiTotal = document.getElementById('dashValTotalWorkItems');
       if (elDashWiTotal) elDashWiTotal.textContent = totalScope.toLocaleString();
       const elDashWiActive = document.getElementById('dashChipActiveWorkItems');
-      if (elDashWiActive) elDashWiActive.textContent = `${activeCount.toLocaleString()} Active`;
+      if (elDashWiActive) elDashWiActive.textContent = `${(activeCount + testingCount).toLocaleString()} Active`;
       const elDashWiBugs = document.getElementById('dashChipBugsCount');
-      if (elDashWiBugs) elDashWiBugs.textContent = `${highPriBugsCount.toLocaleString()} Bugs`;
+      if (elDashWiBugs) elDashWiBugs.textContent = `${highPriBugsCount.toLocaleString()} High-Pri Bugs`;
 
       // Render Work Item Status Distribution Chart
       this.lastWorkItemDist = {
@@ -449,9 +535,13 @@ window.DashboardModule = {
         testingCount,
         closedCount,
         totalScope,
-        typeDistribution
+        typeDistribution,
+        unavailable: !wiqlRes
       };
       this.renderWorkItemDistribution(this.lastWorkItemDist);
+
+      // Load Authentic Sprint Burndown & Cumulative Flow Diagram from real work item revisions
+      await this.loadBurndownAndCfd(cleanProject, fullWorkItems);
 
     } catch (err) {
       console.warn('Error loading work items overview:', err);
@@ -479,31 +569,65 @@ window.DashboardModule = {
       builds.forEach(b => {
         const res = (b.result || '').toLowerCase();
         const stat = (b.status || '').toLowerCase();
-        const branch = (b.sourceBranch || '').toLowerCase();
 
-        if (res === 'succeeded') {
+        if (res === 'succeeded' || res === 'partiallysucceeded') {
           passedCount++;
-        } else if (res === 'failed' || res === 'partiallysucceeded') {
+        } else if (res === 'failed') {
           failedCount++;
-          // Check if failure occurred on main/master branch
-          if (branch.includes('main') || branch.includes('master')) {
-            criticalAlerts.failedMainDeployments++;
-          }
         } else if (stat === 'inprogress' || stat === 'notstarted') {
           runningCount++;
         }
       });
 
+      // Verify actual failed deployments via Release Management & YAML Environment Deployment Records (never CI builds)
+      try {
+        const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(this.currentOrg) : this.currentOrg;
+        if (cleanOrg) {
+          const [relDepData, yamlEnvData] = await Promise.allSettled([
+            this.fetchApi(`https://vsrm.dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(cleanProject)}/_apis/release/deployments?api-version=7.1-preview.1&$top=100`),
+            this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/distributedtask/environments?api-version=7.1-preview.1`)
+          ]);
+          if (relDepData.status === 'fulfilled' && relDepData.value?.value) {
+            relDepData.value.value.forEach(dep => {
+              const dt = new Date(dep.completedOn || dep.queuedOn);
+              if (!isNaN(dt.getTime()) && dt < cutoff) return;
+              const ds = String(dep.deploymentStatus || dep.status || '').toLowerCase();
+              const envName = String(dep.releaseEnvironment?.name || '').toLowerCase();
+              if ((ds.includes('fail') || ds.includes('reject') || dep.deploymentStatus === 16) &&
+                  (envName.includes('prod') || envName.includes('main') || envName.includes('release') || !envName)) {
+                criticalAlerts.failedMainDeployments++;
+              }
+            });
+          }
+          if (yamlEnvData.status === 'fulfilled' && yamlEnvData.value?.value) {
+            const prodEnvs = yamlEnvData.value.value.filter(e => {
+              const n = (e.name || '').toLowerCase();
+              return n.includes('prod') || n.includes('main') || n.includes('release');
+            }).slice(0, 6);
+            await Promise.all(prodEnvs.map(async (envItem) => {
+              const recs = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/distributedtask/environments/${encodeURIComponent(envItem.id)}/environmentdeploymentrecords?top=20&api-version=7.1-preview.1`);
+              (recs?.value || []).forEach(r => {
+                const dt = new Date(r.finishTime || r.startTime);
+                if (!isNaN(dt.getTime()) && dt < cutoff) return;
+                if (String(r.result || '').toLowerCase().includes('fail')) {
+                  criticalAlerts.failedMainDeployments++;
+                }
+              });
+            }));
+          }
+        }
+      } catch (_) { }
+
       const totalRuns = passedCount + failedCount + runningCount;
       const evaluated = passedCount + failedCount;
-      const passRate = evaluated > 0 ? Math.round((passedCount / evaluated) * 100) : (totalRuns > 0 ? 100 : 0);
+      const passRate = evaluated > 0 ? Math.round((passedCount / evaluated) * 100) : null;
 
       // Update KPI Card 2
       const elPassRate = document.getElementById('dashKpiPipelinePassRate');
-      if (elPassRate) elPassRate.textContent = totalRuns > 0 ? `${passRate}%` : '—';
+      if (elPassRate) elPassRate.textContent = passRate !== null ? `${passRate}%` : '—';
 
       const elRateBadge = document.getElementById('dashKpiPipelineRateBadge');
-      if (elRateBadge) elRateBadge.textContent = totalRuns > 0 ? `${passRate}% Pass` : '0% Pass';
+      if (elRateBadge) elRateBadge.textContent = passRate !== null ? `${passRate}% Pass` : 'Insufficient Data';
 
       const elTotal = document.getElementById('dashKpiPipelineTotalRuns');
       if (elTotal) elTotal.textContent = totalRuns.toLocaleString();
@@ -518,28 +642,36 @@ window.DashboardModule = {
       if (elRunning) elRunning.textContent = runningCount.toLocaleString();
 
       const elProg = document.getElementById('dashKpiPipelineProgress');
-      if (elProg) elProg.style.width = `${passRate}%`;
+      if (elProg) elProg.style.width = `${passRate !== null ? passRate : 0}%`;
 
       // Update Chart Header Badge
       const ratioBadge = document.getElementById('dashPipelineHealthRatio');
       if (ratioBadge) {
-        ratioBadge.textContent = `${passRate}% Pass Rate`;
-        ratioBadge.style.background = passRate >= 80 ? 'rgba(16, 124, 16, 0.15)' : 'rgba(209, 52, 56, 0.15)';
-        ratioBadge.style.color = passRate >= 80 ? '#107c10' : '#d13438';
+        if (passRate !== null) {
+          ratioBadge.textContent = `${passRate}% Pass Rate`;
+          ratioBadge.style.background = passRate >= 80 ? 'rgba(16, 124, 16, 0.15)' : 'rgba(209, 52, 56, 0.15)';
+          ratioBadge.style.color = passRate >= 80 ? '#107c10' : '#d13438';
+        } else {
+          ratioBadge.textContent = 'Insufficient Data';
+          ratioBadge.style.background = 'rgba(100, 116, 139, 0.15)';
+          ratioBadge.style.color = 'var(--text-muted)';
+        }
       }
 
       // Fetch Pipeline Definitions Count
-      let defsCount = 0;
+      let defsCount = null;
       try {
         const defsData = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/build/definitions?api-version=6.0`);
-        defsCount = defsData?.count || (defsData?.value || []).length || 0;
+        if (defsData) {
+          defsCount = defsData.count ?? (defsData.value || []).length;
+        }
       } catch (e) { }
 
-      // Update Dynamic Summary Card 3 (Total Pipelines)
+      // Update Dynamic Summary Card 3 (Total Pipelines — never substitute build run count for definition count)
       const elDashPipelines = document.getElementById('dashValTotalPipelines');
-      if (elDashPipelines) elDashPipelines.textContent = defsCount > 0 ? defsCount.toLocaleString() : (totalRuns > 0 ? totalRuns.toLocaleString() : '—');
+      if (elDashPipelines) elDashPipelines.textContent = defsCount !== null ? defsCount.toLocaleString() : '—';
       const elDashPipeHealth = document.getElementById('dashChipPipeHealth');
-      if (elDashPipeHealth) elDashPipeHealth.textContent = `${passRate}% Health`;
+      if (elDashPipeHealth) elDashPipeHealth.textContent = passRate !== null ? `${passRate}% Build Health` : 'No Evaluated Runs';
 
       // Update Dynamic Summary Card 4 (Total Builds)
       const elDashBuilds = document.getElementById('dashValTotalBuilds');
@@ -581,18 +713,35 @@ window.DashboardModule = {
         }
       }
 
-      // Filter PRs by selected Time Range
+      // Filter PRs strictly by selected Time Range (never silently bypass the filter)
       const cutoff = this.getTimeRangeCutoff();
       const filteredPrs = openPrs.filter(pr => {
         const d = new Date(pr.creationDate);
         return !isNaN(d.getTime()) && d >= cutoff;
       });
 
-      const displayPrs = filteredPrs.length > 0 ? filteredPrs : openPrs;
+      // Count actual branches across repositories (never substitute PR count for branch count)
+      let totalBranchesCount = null;
+      if (repos.length > 0) {
+        let branchSum = 0;
+        let fetchedAny = false;
+        const refResults = await Promise.allSettled(
+          repos.slice(0, 12).map(repo =>
+            this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/git/repositories/${encodeURIComponent(repo.id)}/refs?filter=heads/&api-version=6.0`)
+          )
+        );
+        refResults.forEach(res => {
+          if (res.status === 'fulfilled' && res.value?.value) {
+            fetchedAny = true;
+            branchSum += res.value.value.length;
+          }
+        });
+        if (fetchedAny) totalBranchesCount = branchSum;
+      }
 
       // Update KPI Card 3
       const elPrCount = document.getElementById('dashKpiOpenPrsCount');
-      if (elPrCount) elPrCount.textContent = openPrs.length.toLocaleString();
+      if (elPrCount) elPrCount.textContent = filteredPrs.length.toLocaleString();
 
       const elReposBadge = document.getElementById('dashKpiReposCountBadge');
       if (elReposBadge) elReposBadge.textContent = `${repos.length} Repos`;
@@ -601,11 +750,11 @@ window.DashboardModule = {
       if (elActiveRepos) elActiveRepos.textContent = repos.length.toLocaleString();
 
       const elActiveBranches = document.getElementById('dashKpiActiveBranchesCount');
-      if (elActiveBranches) elActiveBranches.textContent = openPrs.length.toLocaleString();
+      if (elActiveBranches) elActiveBranches.textContent = totalBranchesCount !== null ? totalBranchesCount.toLocaleString() : '—';
 
       const elPrProg = document.getElementById('dashKpiPrProgress');
       if (elPrProg) {
-        const prFill = Math.min(100, openPrs.length * 20);
+        const prFill = Math.min(100, filteredPrs.length * 20);
         elPrProg.style.width = `${prFill}%`;
       }
 
@@ -617,10 +766,10 @@ window.DashboardModule = {
 
       // Update PR Count Badge
       const prBadge = document.getElementById('azDashPrCountBadge');
-      if (prBadge) prBadge.textContent = openPrs.length.toLocaleString();
+      if (prBadge) prBadge.textContent = filteredPrs.length.toLocaleString();
 
-      // Render Visual 3: Open PR Review Status Table
-      this.renderOpenPrTable(displayPrs);
+      // Render Visual 3: Open PR Review Status Table (matching selected time range)
+      this.renderOpenPrTable(filteredPrs);
 
     } catch (err) {
       console.warn('Error loading repos and PRs overview:', err);
@@ -630,91 +779,92 @@ window.DashboardModule = {
   // 4. Infrastructure Overview (Agent Pools & Service Connections)
   async loadInfrastructureOverview(cleanProject, criticalAlerts) {
     try {
-      let onlinePools = 0;
       let totalPools = 0;
-      let offlineAgents = 0;
+      let hostedPoolsCount = 0;
+      let selfHostedPoolsOnline = 0;
 
       // 1. Agent Pools / Queues
       const queuesUrl = `${encodeURIComponent(cleanProject)}/_apis/distributedtask/queues?api-version=6.0`;
       const qData = await this.fetchApi(queuesUrl);
-      const queues = qData?.value || [];
+      let queues = qData?.value || [];
       totalPools = queues.length;
-
-      queues.forEach(q => {
-        if (q.pool?.isOnline === false) offlineAgents++;
-        else onlinePools++;
-      });
 
       if (totalPools === 0) {
         const pData = await this.fetchApi('_apis/distributedtask/pools?api-version=6.0');
         const pools = pData?.value || [];
         totalPools = pools.length;
-        pools.forEach(p => {
-          if (p.offline) offlineAgents++;
-          else onlinePools++;
-        });
+        queues = pools.map(p => ({ id: p.id, name: p.name, pool: p }));
       }
-
-      criticalAlerts.offlineAgentsCount += offlineAgents;
 
       // 2. Service Endpoints / Cloud Connections
       const epUrl = `${encodeURIComponent(cleanProject)}/_apis/serviceendpoint/endpoints?api-version=6.0`;
       const epData = await this.fetchApi(epUrl);
-      const endpointsCount = (epData?.value || []).length;
+      const endpointsCount = epData?.value ? epData.value.length : null;
+
+      // Count actual compute agents from self-hosted pools (never fabricate numeric agent counts for hosted pools)
+      let selfHostedAgentsTotal = 0;
+      let liveOnlineAgents = 0;
+      let liveOfflineAgents = 0;
+
+      await Promise.all(queues.map(async (q) => {
+        const p = q.pool || q;
+        if (p.isHosted) {
+          hostedPoolsCount++;
+        } else if (p.id) {
+          try {
+            const aData = await this.fetchApi(`_apis/distributedtask/pools/${encodeURIComponent(p.id)}/agents?api-version=6.0`);
+            const ags = aData?.value || [];
+            selfHostedAgentsTotal += ags.length;
+            let poolHasOnline = false;
+            ags.forEach(ag => {
+              const isOnline = (ag.status || '').toLowerCase() === 'online' && ag.enabled !== false;
+              if (isOnline) {
+                liveOnlineAgents++;
+                poolHasOnline = true;
+              } else {
+                liveOfflineAgents++;
+              }
+            });
+            if (poolHasOnline) selfHostedPoolsOnline++;
+          } catch (_) { }
+        }
+      }));
+
+      criticalAlerts.offlineAgentsCount += liveOfflineAgents;
+      const healthyPools = hostedPoolsCount + selfHostedPoolsOnline;
 
       // Update KPI Card 4
       const elPools = document.getElementById('dashKpiOnlinePoolsCount');
       if (elPools) {
-        elPools.textContent = totalPools > 0 ? `${onlinePools}/${totalPools}` : (endpointsCount > 0 ? `${endpointsCount}` : 'Operational');
+        elPools.textContent = totalPools > 0 ? `${healthyPools}/${totalPools}` : 'Unavailable';
       }
 
       const elEndpoints = document.getElementById('dashKpiEndpointsCount');
-      if (elEndpoints) elEndpoints.textContent = endpointsCount.toLocaleString();
-
-      // Count total compute agents
-      let totalAgentsCount = 0;
-      let liveOnlineAgents = 0;
-      let liveOfflineAgents = 0;
-
-      for (const q of queues) {
-        const p = q.pool || q;
-        if (p.isHosted) {
-          totalAgentsCount += 1;
-          liveOnlineAgents += 1;
-        } else if (p.id) {
-          try {
-            const aData = await this.fetchApi(`_apis/distributedtask/pools/${p.id}/agents?api-version=6.0`);
-            const ags = aData?.value || [];
-            totalAgentsCount += ags.length;
-            ags.forEach(ag => {
-              if ((ag.status || '').toLowerCase() === 'online') liveOnlineAgents++;
-              else liveOfflineAgents++;
-            });
-          } catch (e) {
-            totalAgentsCount += (p.size || 0);
-          }
-        }
-      }
+      if (elEndpoints) elEndpoints.textContent = endpointsCount !== null ? endpointsCount.toLocaleString() : '—';
 
       // Update Dynamic Summary Card 5 (Total Agent Pools)
       const elDashPools = document.getElementById('dashValTotalAgentPools');
       if (elDashPools) elDashPools.textContent = totalPools.toLocaleString();
       const elDashPoolsOnline = document.getElementById('dashChipPoolsOnline');
-      if (elDashPoolsOnline) elDashPoolsOnline.textContent = `${onlinePools} Active`;
+      if (elDashPoolsOnline) elDashPoolsOnline.textContent = `${healthyPools} Healthy (${hostedPoolsCount} Hosted)`;
 
       // Update Dynamic Summary Card 6 (Total Agents)
       const elDashAgents = document.getElementById('dashValTotalAgents');
-      if (elDashAgents) elDashAgents.textContent = totalAgentsCount > 0 ? totalAgentsCount.toLocaleString() : (totalPools > 0 ? `${totalPools}` : '—');
+      if (elDashAgents) {
+        elDashAgents.textContent = selfHostedAgentsTotal > 0
+          ? selfHostedAgentsTotal.toLocaleString()
+          : (hostedPoolsCount > 0 ? 'Elastic' : '0');
+      }
       const elDashAgOnline = document.getElementById('dashChipAgentsOnline');
-      if (elDashAgOnline) elDashAgOnline.textContent = `${liveOnlineAgents} Online`;
+      if (elDashAgOnline) elDashAgOnline.textContent = `${liveOnlineAgents} Self-Hosted Online`;
       const elDashAgOffline = document.getElementById('dashChipAgentsOffline');
       if (elDashAgOffline) elDashAgOffline.textContent = `${liveOfflineAgents} Offline`;
 
       // Update Dynamic Summary Card 7 (Total Service Connections)
       const elDashConn = document.getElementById('dashValTotalServiceConnections');
-      if (elDashConn) elDashConn.textContent = endpointsCount.toLocaleString();
+      if (elDashConn) elDashConn.textContent = endpointsCount !== null ? endpointsCount.toLocaleString() : '—';
       const elDashConnActive = document.getElementById('dashChipConnectionsActive');
-      if (elDashConnActive) elDashConnActive.textContent = `${endpointsCount} Active`;
+      if (elDashConnActive) elDashConnActive.textContent = endpointsCount !== null ? `${endpointsCount} Configured` : 'Unavailable';
 
     } catch (err) {
       console.warn('Error loading infrastructure overview:', err);
@@ -761,31 +911,403 @@ window.DashboardModule = {
         });
       });
 
-      // Filter activities by selected Time Range
+      // Filter activities strictly by selected Time Range
       const cutoff = this.getTimeRangeCutoff();
       const filtered = activities.filter(a => {
         const d = new Date(a.date);
         return !isNaN(d.getTime()) && d >= cutoff;
       });
 
-      const displayActivities = filtered.length > 0 ? filtered : activities;
-      displayActivities.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+      filtered.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
 
       // Render Visual 4: Recent Activity List
-      this.renderRecentActivity(displayActivities.slice(0, 10));
+      this.renderRecentActivity(filtered.slice(0, 10));
 
     } catch (err) {
       console.warn('Error loading recent activity:', err);
     }
   },
 
-  // Render Conditional Critical Alerts Banner (Disabled)
+  // Render Conditional Critical Alerts Banner from authentic alerts only
   renderCriticalAlertsBanner(alerts) {
     const banner = document.getElementById('azDashCriticalAlertsBanner');
-    if (banner) {
+    if (!banner) return;
+    const p1 = alerts?.p1BugsCount || 0;
+    const off = alerts?.offlineAgentsCount || 0;
+    const dep = alerts?.failedMainDeployments || 0;
+
+    if (p1 === 0 && off === 0 && dep === 0) {
       banner.classList.add('hidden');
-      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
     }
+
+    const parts = [];
+    if (dep > 0) parts.push(`${dep} failed production/main deployment(s)`);
+    if (p1 > 0) parts.push(`${p1} open P1/Critical bug(s)`);
+    if (off > 0) parts.push(`${off} offline self-hosted agent(s)`);
+
+    banner.innerHTML = `
+      <div class="az-banner-icon" style="color:#d13438;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+      </div>
+      <div class="az-banner-text">
+        <strong>Active Operational Alerts:</strong> ${this.escapeHtml(parts.join(' • '))}.
+      </div>
+    `;
+    banner.classList.remove('hidden');
+  },
+
+  // Compute authentic Sprint Burndown series from real work item revision history (never simulated)
+  computeSprintBurndownSeries({ startDate, finishDate, today = new Date(), itemsWithRevisions = [] }) {
+    const start = new Date(startDate);
+    const finish = new Date(finishDate);
+    if (isNaN(start.getTime()) || isNaN(finish.getTime()) || finish < start || !itemsWithRevisions.length) {
+      return { available: false, reason: 'No active sprint boundaries or sprint work items available.' };
+    }
+
+    const startDay = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()));
+    const finishDay = new Date(Date.UTC(finish.getUTCFullYear(), finish.getUTCMonth(), finish.getUTCDate()));
+    const todayDay = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+
+    const labels = [];
+    const actualSeries = [];
+    const dayDates = [];
+
+    for (let d = new Date(startDay); d <= finishDay; d.setUTCDate(d.getUTCDate() + 1)) {
+      dayDates.push(new Date(d));
+      labels.push(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }));
+    }
+
+    let hasAnyEffortData = false;
+    let usesRemainingWork = itemsWithRevisions.some(it =>
+      (it.revisions || []).some(r => r.fields && r.fields['Microsoft.VSTS.Scheduling.RemainingWork'] !== undefined)
+    );
+
+    dayDates.forEach(dayUtc => {
+      if (dayUtc > todayDay) {
+        actualSeries.push(null); // Future days are not fabricated
+        return;
+      }
+      const endOfDayMs = dayUtc.getTime() + (24 * 60 * 60 * 1000) - 1;
+      let dayTotal = 0;
+      let dayHadItem = false;
+
+      itemsWithRevisions.forEach(it => {
+        const revs = (it.revisions || []).filter(r => {
+          const dt = new Date(r.fields?.['System.ChangedDate'] || r.fields?.['System.CreatedDate'] || 0).getTime();
+          return !isNaN(dt) && dt <= endOfDayMs;
+        });
+        if (!revs.length) return;
+        const latestRev = revs[revs.length - 1];
+        const f = latestRev.fields || {};
+        const state = String(f['System.State'] || '').toLowerCase();
+        if (state === 'removed') return;
+
+        if (usesRemainingWork) {
+          const rw = Number(f['Microsoft.VSTS.Scheduling.RemainingWork']);
+          if (Number.isFinite(rw)) {
+            dayHadItem = true;
+            hasAnyEffortData = true;
+            dayTotal += Math.max(0, rw);
+          } else if (state === 'closed' || state === 'done') {
+            dayHadItem = true;
+          }
+        } else {
+          const sp = Number(f['Microsoft.VSTS.Scheduling.StoryPoints'] ?? f['Microsoft.VSTS.Scheduling.Effort'] ?? 0);
+          if (Number.isFinite(sp) && sp > 0) {
+            dayHadItem = true;
+            hasAnyEffortData = true;
+            if (state !== 'closed' && state !== 'done' && state !== 'resolved' && state !== 'completed') {
+              dayTotal += sp;
+            }
+          }
+        }
+      });
+
+      actualSeries.push(dayHadItem ? Math.round(dayTotal * 10) / 10 : null);
+    });
+
+    const firstValid = actualSeries.find(v => v !== null && v > 0);
+    if (!hasAnyEffortData || firstValid === undefined) {
+      return { available: false, reason: 'Sprint items lack historical Remaining Work or Story Points revisions.' };
+    }
+
+    const totalDays = Math.max(1, labels.length - 1);
+    const idealSeries = labels.map((_, idx) => Math.round((firstValid * (1 - idx / totalDays)) * 10) / 10);
+
+    return {
+      available: true,
+      unit: usesRemainingWork ? 'Hours (Remaining Work)' : 'Story Points',
+      labels,
+      actualSeries,
+      idealSeries
+    };
+  },
+
+  // Compute authentic Cumulative Flow Diagram from real work item state transition revisions (no interpolation)
+  computeCumulativeFlowSeries({ daysCount = 7, today = new Date(), itemsWithRevisions = [] }) {
+    if (!itemsWithRevisions || itemsWithRevisions.length === 0) {
+      return { available: false, reason: 'No work item revision histories available for Cumulative Flow.' };
+    }
+
+    const todayUtc = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+    const labels = [];
+    const dayEnds = [];
+    for (let i = daysCount - 1; i >= 0; i--) {
+      const d = new Date(todayUtc);
+      d.setUTCDate(d.getUTCDate() - i);
+      labels.push(d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }));
+      dayEnds.push(d.getTime() + (24 * 60 * 60 * 1000) - 1);
+    }
+
+    const series = { new: [], active: [], testing: [], closed: [] };
+    let totalTransitionsObserved = 0;
+
+    dayEnds.forEach(endMs => {
+      let cNew = 0, cActive = 0, cTesting = 0, cClosed = 0;
+      itemsWithRevisions.forEach(it => {
+        const revs = (it.revisions || []).filter(r => {
+          const dt = new Date(r.fields?.['System.ChangedDate'] || r.fields?.['System.CreatedDate'] || 0).getTime();
+          return !isNaN(dt) && dt <= endMs;
+        });
+        if (!revs.length) return;
+        totalTransitionsObserved++;
+        const state = String(revs[revs.length - 1].fields?.['System.State'] || '').toLowerCase();
+        if (state === 'removed') return;
+        if (state === 'closed' || state === 'done' || state === 'resolved' || state === 'completed') cClosed++;
+        else if (state.includes('test') || state.includes('review') || state.includes('qa')) cTesting++;
+        else if (state === 'new' || state === 'to do' || state === 'proposed') cNew++;
+        else cActive++;
+      });
+      series.new.push(cNew);
+      series.active.push(cActive);
+      series.testing.push(cTesting);
+      series.closed.push(cClosed);
+    });
+
+    if (totalTransitionsObserved === 0) {
+      return { available: false, reason: 'No historical work item revisions found within the selected timeframe.' };
+    }
+
+    return { available: true, labels, series };
+  },
+
+  async loadBurndownAndCfd(cleanProject, fullWorkItems) {
+    const bdBadge = document.getElementById('dashBurndownSprintBadge');
+    const cfdBadge = document.getElementById('dashCfdWindowBadge');
+    const daysCount = this.currentTimeRange === '24h' ? 2 : (this.currentTimeRange === '30d' ? 30 : 7);
+    if (cfdBadge) cfdBadge.textContent = `${daysCount}d History`;
+
+    // 1. Fetch active/dated sprint iteration across project or team settings
+    let currentIteration = null;
+    let sprintItems = [];
+    try {
+      const iterRes = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.1-preview.1`);
+      currentIteration = (iterRes?.value || [])[0] || null;
+      let teamScopePrefix = encodeURIComponent(cleanProject);
+
+      // If project default team has no current iteration or dates, inspect project teams & recent iterations
+      if (!currentIteration?.id || !currentIteration?.attributes?.startDate) {
+        const teamsRes = await this.fetchApi(`_apis/projects/${encodeURIComponent(cleanProject)}/teams?$top=8&api-version=7.1-preview.3`);
+        for (const team of (teamsRes?.value || [])) {
+          const tPrefix = `${encodeURIComponent(cleanProject)}/${encodeURIComponent(team.id || team.name)}`;
+          const tCur = await this.fetchApi(`${tPrefix}/_apis/work/teamsettings/iterations?$timeframe=current&api-version=7.1-preview.1`);
+          const foundCur = (tCur?.value || []).find(it => it.attributes?.startDate && it.attributes?.finishDate);
+          if (foundCur) {
+            currentIteration = foundCur;
+            teamScopePrefix = tPrefix;
+            break;
+          }
+        }
+      }
+
+      if (!currentIteration?.id) {
+        const allIterRes = await this.fetchApi(`${teamScopePrefix}/_apis/work/teamsettings/iterations?api-version=7.1-preview.1`);
+        const dated = (allIterRes?.value || []).filter(it => it.attributes?.startDate && it.attributes?.finishDate);
+        dated.sort((a, b) => new Date(b.attributes.finishDate) - new Date(a.attributes.finishDate));
+        currentIteration = dated[0] || null;
+      }
+
+      if (currentIteration?.id) {
+        if (bdBadge) bdBadge.textContent = currentIteration.name || 'Current Sprint';
+        const iterItemsRes = await this.fetchApi(`${teamScopePrefix}/_apis/work/teamsettings/iterations/${encodeURIComponent(currentIteration.id)}/workitems?api-version=7.1-preview.1`);
+        const sprintIds = (iterItemsRes?.workItemRelations || []).map(r => r.target?.id).filter(Boolean);
+        sprintItems = Array.from(new Set(sprintIds)).slice(0, 40);
+
+        // Fallback: match work items directly by IterationPath when team iteration relation list is empty
+        if (sprintItems.length === 0 && currentIteration.path) {
+          const escPath = String(currentIteration.path).replace(/'/g, "''");
+          const iterWiql = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=40&api-version=7.1`, {
+            method: 'POST',
+            body: JSON.stringify({ query: `SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.IterationPath] = '${escPath}'` })
+          });
+          sprintItems = (iterWiql?.workItems || []).map(w => w.id).filter(Boolean);
+        }
+      } else {
+        if (bdBadge) bdBadge.textContent = 'No Active Sprint';
+      }
+    } catch (_) {
+      if (bdBadge) bdBadge.textContent = 'Unavailable';
+    }
+
+    // 2. Fetch real work item revisions (bounded concurrency) for sprint items + recent project items
+    const fullById = new Map((fullWorkItems || []).map(w => [String(w.id), w]));
+    const cfdIds = (fullWorkItems || []).slice(0, 35).map(w => w.id).filter(Boolean);
+    const allRevIds = Array.from(new Set([...sprintItems, ...cfdIds])).slice(0, 50);
+    const revisionsById = {};
+
+    const chunkSize = 8;
+    for (let i = 0; i < allRevIds.length; i += chunkSize) {
+      const batch = allRevIds.slice(i, i + chunkSize);
+      await Promise.all(batch.map(async (id) => {
+        try {
+          let revRes = await this.fetchApi(`${encodeURIComponent(cleanProject)}/_apis/wit/workitems/${encodeURIComponent(id)}/revisions?$top=100&api-version=7.1`);
+          if (!revRes?.value) {
+            revRes = await this.fetchApi(`_apis/wit/workitems/${encodeURIComponent(id)}/revisions?$top=100&api-version=6.0`);
+          }
+          if (Array.isArray(revRes?.value) && revRes.value.length > 0) {
+            revisionsById[id] = revRes.value;
+          } else if (fullById.has(String(id))) {
+            const wi = fullById.get(String(id));
+            if (wi?.fields) {
+              revisionsById[id] = [{ fields: wi.fields }];
+            }
+          }
+        } catch (_) { }
+      }));
+    }
+
+    // 3. Compute & Render Sprint Burndown
+    const sprintWithRevs = sprintItems
+      .filter(id => Array.isArray(revisionsById[id]) && revisionsById[id].length > 0)
+      .map(id => ({ id, revisions: revisionsById[id] }));
+
+    const bdResult = currentIteration?.attributes?.startDate && currentIteration?.attributes?.finishDate
+      ? this.computeSprintBurndownSeries({
+        startDate: currentIteration.attributes.startDate,
+        finishDate: currentIteration.attributes.finishDate,
+        itemsWithRevisions: sprintWithRevs
+      })
+      : { available: false, reason: 'No active sprint with start/finish dates found for this project team.' };
+
+    this.lastBurndownData = bdResult;
+    this.renderBurndownChart(bdResult);
+
+    // 4. Compute & Render Cumulative Flow Diagram
+    const cfdWithRevs = cfdIds
+      .filter(id => Array.isArray(revisionsById[id]) && revisionsById[id].length > 0)
+      .map(id => ({ id, revisions: revisionsById[id] }));
+
+    const cfdResult = this.computeCumulativeFlowSeries({
+      daysCount,
+      itemsWithRevisions: cfdWithRevs
+    });
+    this.lastCfdData = cfdResult;
+    this.renderCfdChart(cfdResult);
+  },
+
+  renderBurndownChart(result) {
+    const canvas = document.getElementById('azDashBurndownCanvas');
+    const notice = document.getElementById('azDashBurndownNotice');
+    if (this.burndownChart) {
+      this.burndownChart.destroy();
+      this.burndownChart = null;
+    }
+    if (!result || !result.available) {
+      if (notice) {
+        notice.innerHTML = `<strong>Insufficient / Unavailable Data</strong><span style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">${this.escapeHtml(result?.reason || 'No authentic sprint burndown history available.')}</span>`;
+        notice.classList.remove('hidden');
+      }
+      return;
+    }
+    if (notice) notice.classList.add('hidden');
+    if (!canvas) return;
+    const isDark = document.body.classList.contains('theme-dark') || window.HubApp?.currentTheme === 'dark';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+    const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+
+    this.burndownChart = new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: result.labels,
+        datasets: [
+          {
+            label: `Actual (${result.unit})`,
+            data: result.actualSeries,
+            borderColor: '#0078d4',
+            backgroundColor: 'rgba(0, 120, 212, 0.14)',
+            fill: true,
+            tension: 0.2,
+            spanGaps: false
+          },
+          {
+            label: 'Ideal Guideline',
+            data: result.idealSeries,
+            borderColor: '#64748b',
+            borderDash: [5, 5],
+            pointRadius: 0,
+            fill: false
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: textColor, font: { size: 11 } } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: textColor, font: { size: 10 } } },
+          y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 } } }
+        }
+      }
+    });
+  },
+
+  renderCfdChart(result) {
+    const canvas = document.getElementById('azDashCfdCanvas');
+    const notice = document.getElementById('azDashCfdNotice');
+    if (this.cfdChart) {
+      this.cfdChart.destroy();
+      this.cfdChart = null;
+    }
+    if (!result || !result.available) {
+      if (notice) {
+        notice.innerHTML = `<strong>Insufficient / Unavailable Data</strong><span style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">${this.escapeHtml(result?.reason || 'No authentic work item state history available.')}</span>`;
+        notice.classList.remove('hidden');
+      }
+      return;
+    }
+    if (notice) notice.classList.add('hidden');
+    if (!canvas) return;
+    const isDark = document.body.classList.contains('theme-dark') || window.HubApp?.currentTheme === 'dark';
+    const textColor = isDark ? '#94a3b8' : '#64748b';
+    const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+
+    this.cfdChart = new Chart(canvas.getContext('2d'), {
+      type: 'line',
+      data: {
+        labels: result.labels,
+        datasets: [
+          { label: 'Closed', data: result.series.closed, borderColor: '#107c10', backgroundColor: 'rgba(16, 124, 16, 0.35)', fill: true, stack: 'cfd' },
+          { label: 'In Testing', data: result.series.testing, borderColor: '#eab308', backgroundColor: 'rgba(234, 179, 8, 0.35)', fill: true, stack: 'cfd' },
+          { label: 'Active', data: result.series.active, borderColor: '#0078d4', backgroundColor: 'rgba(0, 120, 212, 0.35)', fill: true, stack: 'cfd' },
+          { label: 'New', data: result.series.new, borderColor: '#0284c7', backgroundColor: 'rgba(2, 132, 199, 0.25)', fill: true, stack: 'cfd' }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: textColor, font: { size: 11 } } } },
+        scales: {
+          x: { grid: { display: false }, ticks: { color: textColor, font: { size: 10 } } },
+          y: { stacked: true, beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 }, precision: 0 } }
+        }
+      }
+    });
   },
 
   // Visual 1: Render Pipeline Health Chart (Chart.js Doughnut)
@@ -851,9 +1373,13 @@ window.DashboardModule = {
   // Visual 2: Render Work Item Status Distribution (Chart.js Bar Chart)
   renderWorkItemDistribution(data) {
     const canvas = document.getElementById('azDashWorkItemDistCanvas');
+    const notice = document.getElementById('azDashWorkItemDistNotice');
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
-    if (this.workItemDistChart) this.workItemDistChart.destroy();
+    if (this.workItemDistChart) {
+      this.workItemDistChart.destroy();
+      this.workItemDistChart = null;
+    }
 
     // Update legend numbers
     const lNew = document.getElementById('azLegendWiNew');
@@ -866,7 +1392,18 @@ window.DashboardModule = {
     if (lClosed) lClosed.textContent = (data.closedCount || 0).toLocaleString();
 
     const tBadge = document.getElementById('dashWorkItemTotalCountBadge');
-    if (tBadge) tBadge.textContent = `${(data.totalScope || 0).toLocaleString()} Total`;
+    if (tBadge) tBadge.textContent = data.unavailable ? 'Unavailable' : `${(data.totalScope || 0).toLocaleString()} Total`;
+
+    if (data.unavailable || (data.totalScope || 0) === 0) {
+      if (notice) {
+        notice.innerHTML = data.unavailable
+          ? `<strong>Unavailable Data</strong><span style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">Work Items query requires <code>vso.work</code> permission or Azure Boards enabled.</span>`
+          : `<strong>No Work Items Found</strong><span style="font-size:11.5px; color:var(--text-muted); margin-top:4px;">This Azure DevOps project currently contains 0 Boards work items.</span>`;
+        notice.classList.remove('hidden');
+      }
+      return;
+    }
+    if (notice) notice.classList.add('hidden');
 
     const isDark = document.body.classList.contains('theme-dark') || window.HubApp?.currentTheme === 'dark';
     const textColor = isDark ? '#94a3b8' : '#64748b';
@@ -928,6 +1465,12 @@ window.DashboardModule = {
     if (this.lastWorkItemDist) {
       this.renderWorkItemDistribution(this.lastWorkItemDist);
     }
+    if (this.lastBurndownData) {
+      this.renderBurndownChart(this.lastBurndownData);
+    }
+    if (this.lastCfdData) {
+      this.renderCfdChart(this.lastCfdData);
+    }
   },
 
   // Visual 3: Render Open PR Review Status Table
@@ -964,14 +1507,17 @@ window.DashboardModule = {
         </thead>
         <tbody>
           ${prs.map(pr => {
-      const title = self.escapeHtml(pr.title || 'Untitled Pull Request');
+      const rawTitle = pr.title || 'Untitled Pull Request';
+      const title = self.escapeHtml(rawTitle);
       const targetBranch = self.escapeHtml((pr.targetRefName || '').replace('refs/heads/', ''));
       const sourceBranch = self.escapeHtml((pr.sourceRefName || '').replace('refs/heads/', ''));
       const repoName = self.escapeHtml(pr.repository?.name || 'Repository');
-      const authorName = self.escapeHtml(pr.createdBy?.displayName || 'Author');
-      const initials = (authorName.split(' ').map(n => n[0]).join('') || 'PR').substring(0, 2).toUpperCase();
-      const relAge = self.formatRelativeTime(pr.creationDate);
-      const prUrl = pr._links?.web?.href || `https://dev.azure.com/${self.currentOrg}/${encodeURIComponent(self.currentProject)}/_git/${encodeURIComponent(pr.repository?.name || '')}/pullrequest/${pr.pullRequestId}`;
+      const rawAuthor = pr.createdBy?.displayName || 'Author';
+      const authorName = self.escapeHtml(rawAuthor);
+      const initials = self.escapeHtml((rawAuthor.split(' ').map(n => n[0]).join('') || 'PR').substring(0, 2).toUpperCase());
+      const relAge = self.escapeHtml(self.formatRelativeTime(pr.creationDate));
+      const fallbackUrl = `https://dev.azure.com/${encodeURIComponent(self.currentOrg)}/${encodeURIComponent(self.currentProject)}/_git/${encodeURIComponent(pr.repository?.name || '')}/pullrequest/${encodeURIComponent(pr.pullRequestId)}`;
+      const prUrl = window.AzdoSecurity ? window.AzdoSecurity.sanitizeUrl(pr._links?.web?.href || fallbackUrl, fallbackUrl) : fallbackUrl;
 
       // Votes status summary
       const reviewers = pr.reviewers || [];
@@ -986,9 +1532,9 @@ window.DashboardModule = {
 
       return `
               <tr>
-                <td><strong style="color:var(--azure-blue);">#${pr.pullRequestId}</strong></td>
+                <td><strong style="color:var(--azure-blue);">#${self.escapeHtml(pr.pullRequestId)}</strong></td>
                 <td>
-                  <a href="${prUrl}" target="_blank" rel="noopener" class="az-pr-title-link">${title}</a>
+                  <a href="${self.escapeHtml(prUrl)}" target="_blank" rel="noopener noreferrer" class="az-pr-title-link">${title}</a>
                   <div class="az-pr-branch-tag">${sourceBranch} → ${targetBranch}</div>
                 </td>
                 <td><span class="az-pr-repo-badge">${repoName}</span></td>
@@ -1073,15 +1619,8 @@ window.DashboardModule = {
     // Time Range Selector
     document.getElementById('dashTimeRangeSelect')?.addEventListener('change', (e) => {
       this.currentTimeRange = e.target.value || '7d';
-      if (this.currentOrg && this.currentProject && this.currentPat) {
-        this.init(this.currentOrg, this.currentProject, this.currentPat);
-      }
-    });
-
-    // Refresh Dashboard Button
-    document.getElementById('btnRefreshDashboard')?.addEventListener('click', () => {
-      if (this.currentOrg && this.currentProject && this.currentPat) {
-        this.init(this.currentOrg, this.currentProject, this.currentPat);
+      if (this.currentOrg && this.currentProject && this.getAuthHeader()) {
+        this.init(this.currentOrg, this.currentProject, '');
       }
     });
 
@@ -1159,47 +1698,6 @@ window.DashboardModule = {
         if (prMod) prMod.value = '-- All Repositories --';
         window.HubApp.switchView('prs');
       }
-    });
-
-    // Fullscreen Toggle
-    document.getElementById('btnDashFullscreen')?.addEventListener('click', () => {
-      const container = document.getElementById('view-dashboard');
-      if (!container) return;
-      if (!document.fullscreenElement) {
-        container.requestFullscreen().catch(err => console.warn('Fullscreen notice:', err));
-      } else {
-        document.exitFullscreen().catch(err => console.warn('Exit fullscreen notice:', err));
-      }
-    });
-
-    // Project Picker Toolbar Dropdown
-    const pickerBtn = document.getElementById('azDashTeamPicker');
-    const menuEl = document.getElementById('azDashProjectMenu');
-    const searchInput = document.getElementById('azDashProjectSearch');
-
-    pickerBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      menuEl?.classList.toggle('hidden');
-      if (!menuEl?.classList.contains('hidden')) {
-        this.populateProjectPickerMenu();
-        searchInput?.focus();
-      }
-    });
-
-    searchInput?.addEventListener('input', (e) => {
-      this.filterProjectPickerMenu(e.target.value);
-    });
-
-    document.addEventListener('click', (e) => {
-      if (menuEl && !menuEl.classList.contains('hidden')) {
-        if (!menuEl.contains(e.target) && !pickerBtn?.contains(e.target)) {
-          menuEl.classList.add('hidden');
-        }
-      }
-    });
-
-    document.getElementById('btnBannerSelectProject')?.addEventListener('click', () => {
-      pickerBtn?.click();
     });
   },
 

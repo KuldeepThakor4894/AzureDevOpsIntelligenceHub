@@ -26,11 +26,14 @@ window.BladeController = {
       });
     });
 
-    // Copy JSON Payload
+    // Copy JSON Payload (redacted)
     document.getElementById('btnBladeCopyJson')?.addEventListener('click', () => {
       if (this.currentData?.rawData) {
-        navigator.clipboard.writeText(JSON.stringify(this.currentData.rawData, null, 2))
-          .then(() => alert('Resource telemetry JSON copied to clipboard!'))
+        const safeObj = window.AzdoSecurity
+          ? window.AzdoSecurity.redactSensitiveObject(this.currentData.rawData)
+          : this.currentData.rawData;
+        navigator.clipboard.writeText(JSON.stringify(safeObj, null, 2))
+          .then(() => alert('Resource telemetry JSON copied to clipboard (sensitive fields redacted)!'))
           .catch(() => alert('Unable to copy to clipboard.'));
       }
     });
@@ -38,18 +41,32 @@ window.BladeController = {
     // Open in Azure DevOps
     document.getElementById('btnBladeOpenAdo')?.addEventListener('click', () => {
       if (this.currentData?.adoUrl) {
-        window.open(this.currentData.adoUrl, '_blank', 'noopener,noreferrer');
+        const safeUrl = window.AzdoSecurity
+          ? window.AzdoSecurity.sanitizeUrl(this.currentData.adoUrl, '')
+          : this.currentData.adoUrl;
+        if (safeUrl) {
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        }
       } else {
         const org = window.HubApp.getOrg();
+        if (!org) return;
         const project = document.getElementById('projectSelect')?.value || '';
-        const url = project ? `https://dev.azure.com/${org}/${encodeURIComponent(project)}` : `https://dev.azure.com/${org}`;
+        const url = project
+          ? `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}`
+          : `https://dev.azure.com/${encodeURIComponent(org)}`;
         window.open(url, '_blank', 'noopener,noreferrer');
       }
     });
   },
 
   openBlade(config) {
-    this.currentData = config;
+    const safeRaw = config.rawData && window.AzdoSecurity
+      ? window.AzdoSecurity.redactSensitiveObject(config.rawData)
+      : config.rawData;
+    const safeAdoUrl = config.adoUrl && window.AzdoSecurity
+      ? window.AzdoSecurity.sanitizeUrl(config.adoUrl, '')
+      : config.adoUrl;
+    this.currentData = { ...config, rawData: safeRaw, adoUrl: safeAdoUrl };
     this.tabRenderers = config.renderers || {};
 
     const panel = document.getElementById('azureBladePanel');
@@ -132,14 +149,19 @@ window.BladeController = {
   switchTab(tabId) {
     this.activeTab = tabId;
     document.querySelectorAll('.blade-tab-btn').forEach(b => {
-      b.classList.toggle('active', b.dataset.tab === tabId);
+      const isActive = b.dataset.tab === tabId;
+      b.classList.toggle('active', isActive);
+      b.setAttribute('aria-selected', isActive ? 'true' : 'false');
     });
 
     const body = document.getElementById('bladeBody');
     if (!body) return;
 
     if (tabId === 'raw') {
-      const jsonStr = this.currentData?.rawData ? JSON.stringify(this.currentData.rawData, null, 2) : '{\n  "status": "No raw telemetry payload available"\n}';
+      const safeObj = this.currentData?.rawData && window.AzdoSecurity
+        ? window.AzdoSecurity.redactSensitiveObject(this.currentData.rawData)
+        : this.currentData?.rawData;
+      const jsonStr = safeObj ? JSON.stringify(safeObj, null, 2) : '{\n  "status": "No raw telemetry payload available"\n}';
       body.innerHTML = `
         <div class="blade-section">
           <div class="blade-section-title">
@@ -163,18 +185,14 @@ window.BladeController = {
     } else {
       body.innerHTML = `
         <div class="blade-section">
-          <p class="text-muted" style="font-size:13px;">No telemetry content available for tab "${tabId}".</p>
+          <p class="text-muted" style="font-size:13px;">No telemetry content available for tab "${this.escapeHtml(tabId)}".</p>
         </div>
       `;
     }
   },
 
   escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
   }
 };
 
@@ -196,6 +214,20 @@ window.HubApp = {
       subtitle: 'Unified repository matrix, branch policies, CI/CD telemetry and security analysis',
       cardTitle: 'Telemetry & Insights Overview',
       path: '/dev.azure.com/overview',
+      substepId: null
+    },
+    executive: {
+      title: 'Executive Intelligence & DORA Metrics',
+      subtitle: 'Organization and project-level delivery velocity, reliability, governance & documented formulas',
+      cardTitle: 'Executive KPIs & Trends',
+      path: '/dev.azure.com/executive',
+      substepId: null
+    },
+    devsecops: {
+      title: 'DevSecOps Security & Posture Intelligence',
+      subtitle: 'Branch protection, service connection risks, secret/dependency/SAST/container/IaC findings & remediation',
+      cardTitle: 'DevSecOps Posture & Findings',
+      path: '/dev.azure.com/devsecops',
       substepId: null
     },
     repositories: {
@@ -272,16 +304,100 @@ window.HubApp = {
     this.initTheme();
     this.bindEvents();
     this.bindProjectPickerEvents();
+    this.applyDashboardWidgetPrefs();
+    this.enableTableSorting();
+    this.initResponsiveLayout();
     this.goToScreen(1);
 
-    if (localStorage.getItem('ado_saved') === 'true') {
+    if (window.AzdoSecurity?.AuthManager) {
+      window.AzdoSecurity.AuthManager.scrubLegacyPersistentSecrets();
+      window.AzdoSecurity.AuthManager.onSessionExpire(() => {
+        this.logout();
+        this.showModal('Your session timed out due to inactivity. Please re-authenticate.');
+      });
+    }
+
+    // Restore ONLY non-secret organization slug (never restore or store PATs)
+    const savedOrg = localStorage.getItem('ado_org');
+    if (savedOrg) {
       const chk = document.getElementById('chkRememberCreds');
       if (chk) chk.checked = true;
       const org = document.getElementById('targetOrg');
-      const pat = document.getElementById('targetPat');
-      if (org) org.value = localStorage.getItem('ado_org') || '';
-      if (pat) pat.value = localStorage.getItem('ado_pat') || '';
+      if (org) org.value = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(savedOrg) : savedOrg;
       this.updateOrgPath();
+    }
+
+    // Initialize Azure DevOps Extension SDK context (host org, project, theme & embedded auth)
+    const startExtensionHost = async () => {
+      try {
+        const hostCtx = window.AzdoExtensionAdapter
+          ? await window.AzdoExtensionAdapter.initExtensionContext((hostTheme) => {
+            if (hostTheme) this.setTheme(hostTheme);
+          })
+          : null;
+        if (window.AzdoSecurity?.AuthManager) {
+          const sdkSession = await window.AzdoSecurity.AuthManager.tryExtensionHostAuth();
+          if (sdkSession && sdkSession.org) {
+            document.getElementById('sdkAuthNotice')?.classList.remove('hidden');
+            const orgInput = document.getElementById('targetOrg');
+            if (orgInput) orgInput.value = sdkSession.org;
+            this.updateOrgPath();
+            await this.connectAndGoToStep3({
+              useActiveSession: true,
+              hostProject: hostCtx?.project || ''
+            });
+          }
+        }
+      } catch (_) { }
+    };
+    startExtensionHost();
+  },
+
+  initResponsiveLayout() {
+    this.userCollapsedDesktop = false;
+    this.wasCompactViewport = window.innerWidth <= 960;
+    const self = this;
+
+    this.syncResponsiveSidebar(true);
+
+    window.addEventListener('resize', () => {
+      const isCompact = window.innerWidth <= 960;
+      if (isCompact !== self.wasCompactViewport) {
+        self.wasCompactViewport = isCompact;
+        self.syncResponsiveSidebar(true);
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (window.innerWidth > 960) return;
+      const layout = document.getElementById('appLayout');
+      const sidebar = document.getElementById('portalSidebar');
+      const toggleBtn = document.getElementById('btnToggleSidebar');
+      if (!layout || layout.classList.contains('sidebar-collapsed')) return;
+      if (sidebar?.contains(e.target) || toggleBtn?.contains(e.target)) return;
+      self.collapseSidebarForViewport();
+    });
+  },
+
+  collapseSidebarForViewport() {
+    const layout = document.getElementById('appLayout');
+    const btn = document.getElementById('btnToggleSidebar');
+    layout?.classList.add('sidebar-collapsed');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  },
+
+  syncResponsiveSidebar(forceCollapseMobile = false) {
+    const layout = document.getElementById('appLayout');
+    const btn = document.getElementById('btnToggleSidebar');
+    if (!layout) return;
+    if (window.innerWidth <= 960) {
+      if (forceCollapseMobile) {
+        layout.classList.add('sidebar-collapsed');
+        if (btn) btn.setAttribute('aria-expanded', 'false');
+      }
+    } else if (!this.userCollapsedDesktop) {
+      layout.classList.remove('sidebar-collapsed');
+      if (btn) btn.setAttribute('aria-expanded', 'true');
     }
   },
 
@@ -320,8 +436,8 @@ window.HubApp = {
       this.renderChart(this.currentData.labels, this.currentData.values, this.currentData.label);
     }
 
-    // Re-render dashboard pipeline monthly chart if active
-    if (window.DashboardModule && window.DashboardModule.pipelineMonthlyChart && window.DashboardModule.updatePipelineMonthlyView) {
+    // Re-render dashboard charts if active
+    if (window.DashboardModule && window.DashboardModule.updatePipelineMonthlyView) {
       window.DashboardModule.updatePipelineMonthlyView();
     }
   },
@@ -331,7 +447,31 @@ window.HubApp = {
 
     // Sidebar toggle (collapse / expand)
     document.getElementById('btnToggleSidebar')?.addEventListener('click', () => {
-      document.getElementById('appLayout')?.classList.toggle('sidebar-collapsed');
+      const layout = document.getElementById('appLayout');
+      const collapsed = layout?.classList.toggle('sidebar-collapsed');
+      const btn = document.getElementById('btnToggleSidebar');
+      if (btn) btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      if (window.innerWidth > 960) {
+        self.userCollapsedDesktop = !!collapsed;
+      }
+    });
+
+    // Keyboard activation for accessible role="button" elements & Escape modal close
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.getElementById('feedbackModal')?.classList.add('hidden');
+        document.getElementById('dashEditModal')?.classList.add('hidden');
+        document.getElementById('validationModal')?.classList.add('hidden');
+        const menu = document.getElementById('azDashProjectMenu');
+        if (menu && !menu.classList.contains('hidden')) {
+          menu.classList.add('hidden');
+          document.getElementById('azDashTeamPicker')?.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.tagName !== 'BUTTON') {
+        e.preventDefault();
+        e.target.click();
+      }
     });
 
     // Step Navigation
@@ -340,9 +480,23 @@ window.HubApp = {
     document.getElementById('btnSwitchOrg')?.addEventListener('click', () => self.switchOrg());
     document.getElementById('btnTopSwitchOrg')?.addEventListener('click', () => self.switchOrg());
     document.getElementById('btnLogout')?.addEventListener('click', () => self.logout());
-    document.getElementById('btnLogoHome')?.addEventListener('click', () => self.goToScreen(1));
+    document.getElementById('btnLogoHome')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      self.goToScreen(1);
+    });
 
     document.getElementById('targetOrg')?.addEventListener('input', () => self.updateOrgPath());
+    document.getElementById('authModeSelect')?.addEventListener('change', (e) => {
+      const patInput = document.getElementById('targetPat');
+      const patLabel = document.getElementById('targetPatLabel');
+      if (e.target.value === 'bearer') {
+        if (patLabel) patLabel.innerHTML = '3. Microsoft Entra ID Bearer Token <span class="req">*</span>';
+        if (patInput) patInput.placeholder = 'Paste Entra ID OAuth2 access token (499b84ac-1321-427f-aa17-267ca6975798)';
+      } else {
+        if (patLabel) patLabel.innerHTML = '3. Personal Access Token (PAT) <span class="req">*</span>';
+        if (patInput) patInput.placeholder = 'Enter session-only PAT (never saved to localStorage)';
+      }
+    });
     document.getElementById('btnConnect')?.addEventListener('click', () => self.connectAndGoToStep3());
     document.getElementById('projectSelect')?.addEventListener('change', () => self.handleProjectSelect());
     document.getElementById('btnModalClose')?.addEventListener('click', () => self.closeModal());
@@ -350,9 +504,13 @@ window.HubApp = {
     // Sidebar Navigation Links
     document.querySelectorAll('.portal-sidebar .nav-item').forEach(item => {
       item.addEventListener('click', (e) => {
+        e.preventDefault();
         const view = e.currentTarget.dataset.view;
         if (view) {
           self.switchView(view);
+          if (window.innerWidth <= 960) {
+            self.collapseSidebarForViewport();
+          }
         }
       });
     });
@@ -367,6 +525,7 @@ window.HubApp = {
     document.getElementById('targetUserQuery')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') self.execActivityFetch(); });
     document.getElementById('btnFetchPipelines')?.addEventListener('click', () => self.execPipelineFetch());
     document.getElementById('btnFetchWorkItems')?.addEventListener('click', () => self.execWorkItemsFetch());
+    document.getElementById('legacyTargetWorkItemUser')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') self.execWorkItemsFetch(); });
     document.getElementById('targetWorkItemUser')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') self.execWorkItemsFetch(); });
     document.getElementById('btnFetchAgentPools')?.addEventListener('click', () => self.execAgentPoolsFetch());
     document.getElementById('btnFetchServiceConnections')?.addEventListener('click', () => self.execServiceConnectionsFetch());
@@ -382,6 +541,25 @@ window.HubApp = {
     document.getElementById('btnRefreshAccess')?.addEventListener('click', () => self.execAccessFetch());
     document.getElementById('btnRefreshActivity')?.addEventListener('click', () => self.execActivityFetch());
     document.getElementById('btnRefreshWorkItems')?.addEventListener('click', () => self.execWorkItemsFetch());
+    document.getElementById('btnRefreshExecutive')?.addEventListener('click', () => self.execExecutiveFetch());
+    document.getElementById('btnExportExecXlsx')?.addEventListener('click', () => window.ExecutiveModule?.exportExecutiveExcel());
+    document.getElementById('execDaysSelect')?.addEventListener('change', (e) => {
+      document.getElementById('execCustomRangeGroup')?.classList.toggle('hidden', e.target.value !== 'custom');
+    });
+    document.getElementById('btnRefreshDevSecOps')?.addEventListener('click', () => self.execDevSecOpsFetch());
+    document.getElementById('secSearchInput')?.addEventListener('input', (e) => window.DevSecOpsModule?.filterAndRender(e.target.value));
+    document.getElementById('secSeverityFilter')?.addEventListener('change', (e) => {
+      if (window.DevSecOpsModule) {
+        window.DevSecOpsModule.severityFilter = e.target.value || 'all';
+        window.DevSecOpsModule.filterAndRender();
+      }
+    });
+    document.getElementById('secDomainFilter')?.addEventListener('change', (e) => {
+      if (window.DevSecOpsModule) {
+        window.DevSecOpsModule.domainFilter = e.target.value || 'all';
+        window.DevSecOpsModule.filterAndRender();
+      }
+    });
 
     // Module Header Project Dropdowns
     [
@@ -408,9 +586,18 @@ window.HubApp = {
     document.getElementById('agentPoolSearchInput')?.addEventListener('input', (e) => {
       window.AgentPoolModule?.filterAndRender(e.target.value);
     });
+    document.getElementById('agentPoolTypeSelect')?.addEventListener('change', (e) => {
+      if (window.AgentPoolModule) {
+        window.AgentPoolModule.typeFilter = e.target.value || 'all';
+        window.AgentPoolModule.filterAndRender();
+      }
+    });
 
     document.getElementById('scSearchInput')?.addEventListener('input', (e) => {
       window.ServiceConnectionModule?.filterAndRender(e.target.value);
+    });
+    document.getElementById('scTypeSelect')?.addEventListener('change', (e) => {
+      window.ServiceConnectionModule?.filterByType(e.target.value || 'all');
     });
     document.getElementById('targetScQuery')?.addEventListener('input', (e) => {
       window.ServiceConnectionModule?.filterAndRender(e.target.value);
@@ -438,6 +625,7 @@ window.HubApp = {
 
     // Quick Action Bar Buttons in Card Header
     document.getElementById('btnQuickInspect')?.addEventListener('click', () => {
+      window.AzdoEnterpriseClient?.invalidateCache(self.getOrg());
       if (self.currentView === 'pipelines') {
         self.execPipelineFetch();
       } else {
@@ -446,15 +634,26 @@ window.HubApp = {
     });
     document.getElementById('btnOpenAdoPortal')?.addEventListener('click', () => {
       const org = self.getOrg();
+      if (!org) return;
       const project = document.getElementById('projectSelect')?.value || '';
-      const url = project ? `https://dev.azure.com/${org}/${encodeURIComponent(project)}` : `https://dev.azure.com/${org}`;
+      const url = project
+        ? `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}`
+        : `https://dev.azure.com/${encodeURIComponent(org)}`;
       window.open(url, '_blank', 'noopener,noreferrer');
     });
 
-    // Azure DevOps Dashboard Widget Controls
-    document.getElementById('btnRefreshDashboard')?.addEventListener('click', () => self.execDashboardFetch());
-    document.getElementById('btnEditDashboard')?.addEventListener('click', () => self.showModal('Dashboard editing mode enabled. You can rearrange and customize Azure DevOps widgets.'));
-    document.getElementById('btnDashSettings')?.addEventListener('click', () => self.showModal('Dashboard Settings: Connected to Azure DevOps Live REST API v7.1.'));
+    // Azure DevOps Dashboard Widget Controls & Settings
+    document.getElementById('btnRefreshDashboard')?.addEventListener('click', () => {
+      window.AzdoEnterpriseClient?.invalidateCache(self.getOrg(), document.getElementById('projectSelect')?.value || null);
+      self.execDashboardFetch();
+    });
+    document.getElementById('btnEditDashboard')?.addEventListener('click', () => self.openDashEditModal());
+    document.getElementById('btnDashEditCancel')?.addEventListener('click', () => {
+      document.getElementById('dashEditModal')?.classList.add('hidden');
+    });
+    document.getElementById('btnDashEditReset')?.addEventListener('click', () => self.resetDashboardWidgetPrefs());
+    document.getElementById('btnDashEditSave')?.addEventListener('click', () => self.saveDashboardWidgetPrefsFromModal());
+    document.getElementById('btnDashSettings')?.addEventListener('click', () => self.openDashSettingsModal());
     document.getElementById('btnDashFullscreen')?.addEventListener('click', () => {
       if (!document.fullscreenElement) {
         document.documentElement.requestFullscreen().catch(() => { });
@@ -463,37 +662,23 @@ window.HubApp = {
       }
     });
 
-    // Query Tiles Quick Navigation
-    document.getElementById('tileActiveTasks')?.addEventListener('click', () => {
-      self.switchView('workitems');
-    });
-    document.getElementById('tileReadyTesting')?.addEventListener('click', () => {
-      self.switchView('workitems');
-    });
-    document.getElementById('tileCompletedStories')?.addEventListener('click', () => {
-      self.switchView('pipelines');
-    });
-    document.getElementById('tileOpenStories')?.addEventListener('click', () => {
-      self.switchView('workitems');
-    });
-    document.getElementById('tileActiveBugs')?.addEventListener('click', () => {
-      self.switchView('workitems');
-    });
-    document.getElementById('tileSprintCapacity')?.addEventListener('click', () => {
-      self.switchView('pipelines');
-    });
+    // API Error Retry Action in Status Banner
+    document.getElementById('btnStatusRetry')?.addEventListener('click', () => self.retryLastFailedAction());
 
     // Feedback Modal Handlers
     document.getElementById('btnOpenFeedback')?.addEventListener('click', () => {
+      const statusMsg = document.getElementById('feedbackStatusMsg');
+      if (statusMsg) {
+        statusMsg.textContent = '';
+        statusMsg.classList.add('hidden');
+      }
       document.getElementById('feedbackModal')?.classList.remove('hidden');
+      document.getElementById('feedbackComment')?.focus();
     });
     document.getElementById('btnFeedbackCancel')?.addEventListener('click', () => {
       document.getElementById('feedbackModal')?.classList.add('hidden');
     });
-    document.getElementById('btnFeedbackSubmit')?.addEventListener('click', () => {
-      document.getElementById('feedbackModal')?.classList.add('hidden');
-      alert('Thank you for your feedback! It has been submitted.');
-    });
+    document.getElementById('btnFeedbackSubmit')?.addEventListener('click', () => self.submitFeedbackReport());
 
     // Chart Switchers
     document.querySelectorAll('.btn-chart').forEach(btn => {
@@ -527,6 +712,13 @@ window.HubApp = {
       this.isOrgAdmin = false;
       this.currentUser = null;
       this.cachedProjects = [];
+      this.cachedRepos = [];
+      if (stepNumber === 1 && window.AzdoSecurity?.AuthManager) {
+        window.AzdoSecurity.AuthManager.clearSession('navigated_home');
+      }
+      if (window.DashboardModule?.reset) {
+        window.DashboardModule.reset();
+      }
       document.getElementById('kpiContainer')?.classList.add('hidden');
 
       const projCrumb = document.getElementById('suiteBreadcrumbProject');
@@ -551,6 +743,9 @@ window.HubApp = {
     document.getElementById('btnSwitchOrg')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnLogout')?.classList.toggle('hidden', !isStep3);
     document.getElementById('suiteEnvBadge')?.classList.toggle('hidden', !isStep3);
+    if (isStep3) {
+      this.syncResponsiveSidebar(true);
+    }
 
     window.BladeController.closeBlade();
   },
@@ -608,7 +803,11 @@ window.HubApp = {
     // Reset data and tables
     this.resetDataAndTables();
 
-    // Clear connect screen credentials so future login is clean
+    // Clear cached telemetry & session so future login/org is isolated
+    window.AzdoEnterpriseClient?.invalidateCache();
+    if (window.AzdoSecurity?.AuthManager) {
+      window.AzdoSecurity.AuthManager.clearSession('logout');
+    }
     this.clearAuthInputs();
 
     // Redirect to main home page (Azure DevOps Intelligence Hub landing page - Screen 1)
@@ -616,6 +815,7 @@ window.HubApp = {
   },
 
   switchOrg() {
+    window.AzdoEnterpriseClient?.invalidateCache();
     this.isOrgAdmin = false;
     this.currentUser = null;
     this.cachedProjects = [];
@@ -673,6 +873,9 @@ window.HubApp = {
     this.resetDataAndTables();
 
     // Clear all credentials and form inputs on Connect to Azure DevOps Service page (Screen 2)
+    if (window.AzdoSecurity?.AuthManager) {
+      window.AzdoSecurity.AuthManager.clearSession('switch_org');
+    }
     this.clearAuthInputs();
 
     // Redirect to Screen 2 (Connect to Azure DevOps Service)
@@ -700,10 +903,13 @@ window.HubApp = {
       btn.disabled = false;
     }
 
-    // Clear remembered credentials from storage
+    // Clear remembered credentials from storage (never store PATs)
     localStorage.removeItem('ado_saved');
     localStorage.removeItem('ado_org');
     localStorage.removeItem('ado_pat');
+    if (window.AzdoSecurity?.AuthManager) {
+      window.AzdoSecurity.AuthManager.scrubLegacyPersistentSecrets();
+    }
 
     this.updateOrgPath();
   },
@@ -713,9 +919,13 @@ window.HubApp = {
 
     if (window.RepoModule) {
       window.RepoModule.branches = [];
+      window.RepoModule.filteredBranches = [];
       window.RepoModule.prs = [];
+      window.RepoModule.filteredPrs = [];
       window.RepoModule.policies = [];
+      window.RepoModule.filteredPolicies = [];
       window.RepoModule.currentRepoLabel = '';
+      window.RepoModule.currentPat = '';
       window.RepoModule.staleBranchesCount = 0;
       window.RepoModule.activePrsCount = 0;
       window.RepoModule.completedPrsCount = 0;
@@ -730,6 +940,7 @@ window.HubApp = {
 
     if (window.ActivityModule) {
       window.ActivityModule.commits = [];
+      window.ActivityModule.allCommits = [];
       window.ActivityModule.commitIndex = 0;
       window.ActivityModule.prs = [];
       window.ActivityModule.prIndex = 0;
@@ -751,11 +962,13 @@ window.HubApp = {
       wiMod.index = 0;
       wiMod.currentProject = '';
       wiMod.currentOrg = '';
+      wiMod.currentPat = '';
     }
 
     const poolMod = window.AgentPoolModule || window.AgentPoolsModule;
     if (poolMod) {
       poolMod.pools = [];
+      poolMod.allAgents = [];
       poolMod.index = 0;
       poolMod.currentProject = '';
       poolMod.currentOrg = '';
@@ -763,6 +976,8 @@ window.HubApp = {
 
     if (window.ServiceConnectionModule) {
       window.ServiceConnectionModule.items = [];
+      window.ServiceConnectionModule.endpoints = [];
+      window.ServiceConnectionModule.allEndpoints = [];
       window.ServiceConnectionModule.index = 0;
       window.ServiceConnectionModule.currentProject = '';
       window.ServiceConnectionModule.currentOrg = '';
@@ -778,28 +993,123 @@ window.HubApp = {
   },
 
   getOrg() {
-    return document.getElementById('targetOrg')?.value.trim().replace(/^https?:\/\//, '').replace(/^dev\.azure\.com\//, '').split('/')[0] || '';
+    const activeOrg = window.AzdoSecurity?.AuthManager?.getOrg();
+    if (activeOrg) return activeOrg;
+    const raw = document.getElementById('targetOrg')?.value || '';
+    return window.AzdoSecurity
+      ? window.AzdoSecurity.sanitizeOrgSlug(raw)
+      : raw.trim().replace(/^https?:\/\//, '').replace(/^dev\.azure\.com\//, '').split('/')[0] || '';
   },
 
   getPat() {
+    // Return empty once authenticated so plaintext PATs are never cached on modules or DOM
+    if (window.AzdoSecurity?.AuthManager?.isAuthenticated()) {
+      return '';
+    }
     return document.getElementById('targetPat')?.value.trim() || '';
   },
 
+  getAuthHeader() {
+    if (window.AzdoSecurity) {
+      const h = window.AzdoSecurity.getAuthHeader();
+      if (h) return h;
+    }
+    const pat = this.getPat();
+    return pat ? ('Basic ' + btoa(':' + pat)) : '';
+  },
+
   updateOrgPath() {
-    const org = this.getOrg();
+    const raw = document.getElementById('targetOrg')?.value || '';
+    const org = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(raw) : this.getOrg();
     const link = document.getElementById('generatedUrlLink');
     if (link) {
-      link.href = org ? `https://dev.azure.com/${org}` : 'javascript:void(0)';
+      link.href = org ? `https://dev.azure.com/${encodeURIComponent(org)}` : '#';
       link.textContent = org ? `https://dev.azure.com/${org}` : 'https://dev.azure.com/';
     }
   },
 
+  async fetchAdoAbsolute(url, auth, opts = {}) {
+    const header = auth || this.getAuthHeader();
+    if (!header) {
+      throw new Error('Authentication session is missing or expired.');
+    }
+    if (window.AzdoEnterpriseClient) {
+      return window.AzdoEnterpriseClient.fetchJson(url, {
+        method: opts.method || 'GET',
+        org: opts.org || this.getOrg(),
+        project: opts.project || (document.getElementById('projectSelect')?.value || '*'),
+        userId: this.currentUser?.id || 'active',
+        headers: { 'Authorization': header, ...(opts.headers || {}) },
+        body: opts.body,
+        bypassCache: !!opts.bypassCache,
+        useCache: opts.useCache !== false,
+        maxRetries: opts.maxRetries
+      });
+    }
+    const controller = window.AzdoSecurity?.AuthManager?.registerAbortController();
+    try {
+      const res = await fetch(url, {
+        headers: { 'Authorization': header, 'Accept': 'application/json' },
+        signal: controller ? controller.signal : undefined
+      });
+      if (res.status === 203 || res.status === 401) {
+        throw new Error('HTTP 401/203: Authentication failed or session expired.');
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      const ct = (res.headers?.get('content-type') || '').toLowerCase();
+      if (ct && !ct.includes('application/json') && !ct.includes('text/plain')) {
+        throw new Error('Unexpected non-JSON response from Azure DevOps (check authentication).');
+      }
+      return await res.json();
+    } finally {
+      window.AzdoSecurity?.AuthManager?.releaseAbortController(controller);
+    }
+  },
+
+  async fetchAdoAllPages(org, path, auth, opts = {}) {
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg) throw new Error('Invalid Azure DevOps organization name.');
+    const cleanPath = String(path || '').replace(/^\/+/, '');
+    const fullUrl = `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${cleanPath}`;
+    if (window.AzdoEnterpriseClient) {
+      return window.AzdoEnterpriseClient.fetchAllPages(fullUrl, {
+        org: cleanOrg,
+        project: opts.project || (document.getElementById('projectSelect')?.value || '*'),
+        userId: this.currentUser?.id || 'active',
+        headers: { 'Authorization': auth || this.getAuthHeader() },
+        bypassCache: !!opts.bypassCache,
+        maxPages: opts.maxPages
+      });
+    }
+    return this.fetchAdoAbsolute(fullUrl, auth, opts);
+  },
+
+  recordOrgInHistory(org) {
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg) return [];
+    const existing = this.getKnownOrganizations().filter(o => o !== cleanOrg);
+    const updated = [cleanOrg, ...existing].slice(0, 10);
+    try {
+      localStorage.setItem('ado_org_history', JSON.stringify(updated));
+    } catch (_) { }
+    return updated;
+  },
+
+  getKnownOrganizations() {
+    try {
+      const raw = JSON.parse(localStorage.getItem('ado_org_history') || '[]');
+      if (!Array.isArray(raw)) return [];
+      return raw.map(o => window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(o) : o).filter(Boolean);
+    } catch (_) {
+      return [];
+    }
+  },
+
   async fetchAdo(org, path, auth) {
-    const res = await fetch(`https://dev.azure.com/${org}/${path}`, {
-      headers: { 'Authorization': auth, 'Accept': 'application/json', 'Content-Type': 'application/json' }
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    return await res.json();
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg) throw new Error('Invalid Azure DevOps organization name.');
+    const cleanPath = String(path || '').replace(/^\/+/, '');
+    return this.fetchAdoAbsolute(`https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${cleanPath}`, auth);
   },
 
   showModal(msg) {
@@ -811,12 +1121,206 @@ window.HubApp = {
     document.getElementById('validationModal')?.classList.add('hidden');
   },
 
-  setStatus(msg, type = 'info') {
+  setStatus(msg, type = 'info', retryAction = null) {
     const bar = document.getElementById('statusBar');
     if (!bar) return;
-    bar.textContent = msg;
+    const textEl = document.getElementById('statusBarText');
+    const retryBtn = document.getElementById('btnStatusRetry');
+    if (textEl) {
+      textEl.textContent = msg;
+    } else {
+      bar.textContent = msg;
+    }
+    if (type === 'error' && typeof retryAction === 'function') {
+      this.lastRetryAction = retryAction;
+      retryBtn?.classList.remove('hidden');
+    } else {
+      if (type !== 'error') this.lastRetryAction = null;
+      retryBtn?.classList.add('hidden');
+    }
     bar.className = `status-banner status-${type}`;
     bar.classList.remove('hidden');
+  },
+
+  retryLastFailedAction() {
+    if (typeof this.lastRetryAction === 'function') {
+      const fn = this.lastRetryAction;
+      this.lastRetryAction = null;
+      fn();
+    } else {
+      this.triggerActiveInspect();
+    }
+  },
+
+  getDashboardWidgetPrefKey() {
+    return 'hub_dash_widgets_v1';
+  },
+
+  getDefaultDashboardWidgetPrefs() {
+    return {
+      widgetPipelineHealth: true,
+      widgetWorkItemDist: true,
+      widgetSprintBurndown: true,
+      widgetCumulativeFlow: true,
+      widgetOpenPrTable: true,
+      widgetRecentActivity: true
+    };
+  },
+
+  loadDashboardWidgetPrefs() {
+    try {
+      const raw = localStorage.getItem(this.getDashboardWidgetPrefKey());
+      if (!raw) return this.getDefaultDashboardWidgetPrefs();
+      return { ...this.getDefaultDashboardWidgetPrefs(), ...JSON.parse(raw) };
+    } catch (_) {
+      return this.getDefaultDashboardWidgetPrefs();
+    }
+  },
+
+  applyDashboardWidgetPrefs() {
+    const prefs = this.loadDashboardWidgetPrefs();
+    Object.keys(prefs).forEach(widgetId => {
+      const el = document.getElementById(widgetId);
+      if (el) el.classList.toggle('hidden', prefs[widgetId] === false);
+    });
+    return prefs;
+  },
+
+  openDashEditModal() {
+    const prefs = this.loadDashboardWidgetPrefs();
+    document.querySelectorAll('.dash-widget-toggle').forEach(cb => {
+      cb.checked = prefs[cb.value] !== false;
+    });
+    document.getElementById('dashEditModal')?.classList.remove('hidden');
+  },
+
+  saveDashboardWidgetPrefsFromModal() {
+    const prefs = this.getDefaultDashboardWidgetPrefs();
+    document.querySelectorAll('.dash-widget-toggle').forEach(cb => {
+      prefs[cb.value] = !!cb.checked;
+    });
+    try {
+      localStorage.setItem(this.getDashboardWidgetPrefKey(), JSON.stringify(prefs));
+    } catch (_) { }
+    this.applyDashboardWidgetPrefs();
+    document.getElementById('dashEditModal')?.classList.add('hidden');
+    this.setStatus('Dashboard widget preferences applied.', 'success');
+  },
+
+  resetDashboardWidgetPrefs() {
+    const defaults = this.getDefaultDashboardWidgetPrefs();
+    try {
+      localStorage.setItem(this.getDashboardWidgetPrefKey(), JSON.stringify(defaults));
+    } catch (_) { }
+    document.querySelectorAll('.dash-widget-toggle').forEach(cb => {
+      cb.checked = true;
+    });
+    this.applyDashboardWidgetPrefs();
+    this.setStatus('Dashboard widgets reset to default layout.', 'success');
+  },
+
+  openDashSettingsModal() {
+    const org = this.getOrg() || 'Not Connected';
+    const project = document.getElementById('projectSelect')?.value || 'None';
+    const authMode = window.AzdoSecurity?.AuthManager?.getAuthType?.() || 'pat';
+    const lastUpdated = document.getElementById('dashLastUpdatedText')?.textContent?.trim() || 'Never';
+    const auditCount = window.AzdoSecurity?.AuthManager?.getAuditLog?.().length || 0;
+    const tel = window.AzdoEnterpriseClient?.getTelemetry?.();
+    const telText = tel
+      ? `Requests: ${tel.totalRequests} | Cache Hits: ${tel.cacheHits} | 429 Throttles: ${tel.throttled429Count} | Retries: ${tel.retryCount} | Avg Latency: ${tel.avgLatencyMs}ms`
+      : 'Telemetry Ready';
+    this.showModal(
+      `Session Diagnostics — Organization: ${org} | Known Orgs: ${this.getKnownOrganizations().length} | Active Project: ${project} | Auth Mode: ${String(authMode).toUpperCase()} | Freshness: ${lastUpdated} | Audit Events: ${auditCount} | ${telText}`
+    );
+  },
+
+  submitFeedbackReport() {
+    const textarea = document.getElementById('feedbackComment');
+    const statusMsg = document.getElementById('feedbackStatusMsg');
+    const rawComment = (textarea?.value || '').trim();
+    const showFeedbackError = (msg) => {
+      if (statusMsg) {
+        statusMsg.textContent = msg;
+        statusMsg.style.color = 'var(--status-failed, #d13438)';
+        statusMsg.classList.remove('hidden');
+      } else {
+        this.setStatus(msg, 'error');
+      }
+    };
+
+    if (!rawComment || rawComment.length < 10) {
+      showFeedbackError('Please enter at least 10 characters describing your feedback or issue.');
+      return { submitted: false, reason: 'validation_failed' };
+    }
+
+    const sanitizedComment = window.AzdoSecurity ? window.AzdoSecurity.redactText(rawComment) : rawComment;
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      view: this.currentView || 'dashboard',
+      theme: this.currentTheme || 'light',
+      organization: this.getOrg() || '',
+      project: document.getElementById('projectSelect')?.value || '',
+      comment: sanitizedComment
+    };
+
+    try {
+      const jsonStr = JSON.stringify(payload, null, 2);
+      const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `azdo-hub-feedback-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showFeedbackError(`Unable to generate feedback report: ${err.message}`);
+      return { submitted: false, reason: 'export_failed' };
+    }
+
+    if (textarea) textarea.value = '';
+    if (statusMsg) statusMsg.classList.add('hidden');
+    document.getElementById('feedbackModal')?.classList.add('hidden');
+    this.setStatus('Sanitized feedback diagnostic report downloaded (no server upload performed).', 'success');
+    return { submitted: true, payload };
+  },
+
+  enableTableSorting() {
+    const root = document.getElementById('mainDashboard');
+    if (!root || root.dataset.sortBound === 'true') return;
+    root.dataset.sortBound = 'true';
+    root.addEventListener('click', (e) => {
+      const th = e.target.closest('table.portal-table thead th');
+      if (!th) return;
+      const table = th.closest('table');
+      const tbody = table?.querySelector('tbody');
+      if (!table || !tbody) return;
+      const headers = Array.from(th.parentElement.children);
+      const colIdx = headers.indexOf(th);
+      if (colIdx < 0) return;
+
+      const currentDir = th.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
+      headers.forEach(h => {
+        h.removeAttribute('aria-sort');
+        h.classList.add('sortable-th');
+      });
+      th.setAttribute('aria-sort', currentDir);
+
+      const rows = Array.from(tbody.querySelectorAll('tr')).filter(r => r.children.length > colIdx);
+      const dirMult = currentDir === 'ascending' ? 1 : -1;
+      rows.sort((a, b) => {
+        const va = (a.children[colIdx]?.textContent || '').trim();
+        const vb = (b.children[colIdx]?.textContent || '').trim();
+        const na = Number(va.replace(/[,%ms]/g, ''));
+        const nb = Number(vb.replace(/[,%ms]/g, ''));
+        if (va !== '' && vb !== '' && !Number.isNaN(na) && !Number.isNaN(nb)) {
+          return (na - nb) * dirMult;
+        }
+        return va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' }) * dirMult;
+      });
+      rows.forEach(r => tbody.appendChild(r));
+    });
   },
 
   setKpis(scope, l2, v2, l3, v3, l4, v4) {
@@ -867,7 +1371,8 @@ window.HubApp = {
 
   async getAuthenticatedUser(org, auth) {
     try {
-      const data = await this.fetchAdo(org, '_apis/connectionData?api-version=7.1-preview.1', auth);
+      const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+      const data = await this.fetchAdo(cleanOrg, '_apis/connectionData?api-version=7.1-preview.1', auth);
       const user = data.authenticatedUser || data.authorizedUser || {};
       const userId = user.id || '';
       let descriptor = user.descriptor || user.subjectDescriptor || '';
@@ -878,13 +1383,11 @@ window.HubApp = {
         graphDescriptor = descriptor;
       } else if (userId) {
         try {
-          const descRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/descriptors/${encodeURIComponent(userId)}?api-version=7.1-preview.1`, {
-            headers: { 'Authorization': auth, 'Accept': 'application/json' }
-          });
-          if (descRes.ok) {
-            const descData = await descRes.json();
-            graphDescriptor = descData.value || '';
-          }
+          const descData = await this.fetchAdoAbsolute(
+            `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/descriptors/${encodeURIComponent(userId)}?api-version=7.1-preview.1`,
+            auth
+          );
+          graphDescriptor = descData.value || '';
         } catch (_) { }
       }
 
@@ -912,33 +1415,32 @@ window.HubApp = {
 
   async isOrganizationAdministrator(org, auth, user) {
     if (!user) return false;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg) return false;
 
-    // Strategy 1: Check via Identities API with queryMembership=Expanded (Direct & handles nested AAD/security groups)
+    // Strategy 1: Check via Identities API with queryMembership=Expanded (match immutable user.id only)
     try {
       const endpoints = [
-        `https://vssps.dev.azure.com/${org}/_apis/identities?searchFilter=General&filterValue=Project%20Collection%20Administrators&queryMembership=Expanded&api-version=7.1-preview.1`,
-        `https://dev.azure.com/${org}/_apis/identities?searchFilter=General&filterValue=Project%20Collection%20Administrators&queryMembership=Expanded&api-version=7.1-preview.1`
+        `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/identities?searchFilter=General&filterValue=Project%20Collection%20Administrators&queryMembership=Expanded&api-version=7.1-preview.1`,
+        `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/identities?searchFilter=General&filterValue=Project%20Collection%20Administrators&queryMembership=Expanded&api-version=7.1-preview.1`
       ];
 
       for (const idUrl of endpoints) {
         try {
-          const idRes = await fetch(idUrl, {
-            headers: { 'Authorization': auth, 'Accept': 'application/json' }
+          const idData = await this.fetchAdoAbsolute(idUrl, auth);
+          const pcaIdentities = (idData.value || []).filter(item => {
+            const dName = (item.providerDisplayName || item.customDisplayName || item.displayName || '').trim().toLowerCase();
+            const aName = (item.properties?.AccountName?.$value || '').trim().toLowerCase();
+            return dName === 'project collection administrators' ||
+              dName === 'organization administrators' ||
+              aName.endsWith('\\project collection administrators') ||
+              aName === 'project collection administrators';
           });
-          if (idRes.ok) {
-            const idData = await idRes.json();
-            const pcaIdentities = (idData.value || []).filter(item => {
-              const dName = (item.providerDisplayName || item.customDisplayName || item.displayName || '').toLowerCase();
-              const aName = (item.properties?.AccountName?.$value || '').toLowerCase();
-              return dName.includes('project collection administrators') || aName.includes('project collection administrators');
-            });
 
-            for (const pca of pcaIdentities) {
-              const members = pca.members || pca.memberIds || [];
-              if (user.id && members.some(m => String(m).toLowerCase() === String(user.id).toLowerCase())) {
-                console.info(`[Auth] User ${user.displayName || user.id} verified as Organization Administrator via Identities API.`);
-                return true;
-              }
+          for (const pca of pcaIdentities) {
+            const members = pca.members || pca.memberIds || [];
+            if (user.id && members.some(m => String(m).toLowerCase() === String(user.id).toLowerCase())) {
+              return true;
             }
           }
         } catch (_) { }
@@ -949,87 +1451,67 @@ window.HubApp = {
 
     // Strategy 2: Check via Graph API (Project Collection Administrators Group Memberships)
     try {
-      const groupsUrl = `https://vssps.dev.azure.com/${org}/_apis/graph/groups?api-version=7.1-preview.1`;
-      const gRes = await fetch(groupsUrl, {
-        headers: { 'Authorization': auth, 'Accept': 'application/json' }
+      const groupsUrl = `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/groups?api-version=7.1-preview.1`;
+      const gData = await this.fetchAdoAbsolute(groupsUrl, auth);
+      const pcaGroup = (gData.value || []).find(g => {
+        const dName = (g.displayName || '').trim().toLowerCase();
+        const pName = (g.principalName || '').trim().toLowerCase();
+        return dName === 'project collection administrators' ||
+          dName === 'organization administrators' ||
+          pName.endsWith('\\project collection administrators') ||
+          pName.endsWith('\\organization administrators');
       });
-      if (gRes.ok) {
-        const gData = await gRes.json();
-        const pcaGroup = (gData.value || []).find(g => {
-          const dName = (g.displayName || '').trim().toLowerCase();
-          const pName = (g.principalName || '').trim().toLowerCase();
-          return dName === 'project collection administrators' ||
-            dName === 'organization administrators' ||
-            pName.endsWith('\\project collection administrators') ||
-            pName.endsWith('\\organization administrators');
-        });
 
-        if (pcaGroup && pcaGroup.descriptor) {
-          // 2a. Check upward from user graph descriptor if available
-          let userGraphDescriptor = user.graphDescriptor || user.descriptor || '';
-          if (!userGraphDescriptor.startsWith('aad.') && !userGraphDescriptor.startsWith('msa.')) {
-            try {
-              const descRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/descriptors/${encodeURIComponent(user.id)}?api-version=7.1-preview.1`, {
-                headers: { 'Authorization': auth, 'Accept': 'application/json' }
-              });
-              if (descRes.ok) {
-                const descData = await descRes.json();
-                userGraphDescriptor = descData.value || '';
-              }
-            } catch (_) { }
-          }
-
-          if (userGraphDescriptor) {
-            try {
-              const upRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/memberships/${encodeURIComponent(userGraphDescriptor)}?direction=up&api-version=7.1-preview.1`, {
-                headers: { 'Authorization': auth, 'Accept': 'application/json' }
-              });
-              if (upRes.ok) {
-                const upData = await upRes.json();
-                const parentDescriptors = (upData.value || []).map(m => m.containerDescriptor);
-                if (parentDescriptors.includes(pcaGroup.descriptor)) {
-                  console.info(`[Auth] User ${user.displayName || user.id} verified as Organization Administrator via Graph upward membership.`);
-                  return true;
-                }
-              }
-            } catch (_) { }
-          }
-
-          // 2b. Check downward from PCA group descriptor
+      if (pcaGroup && pcaGroup.descriptor) {
+        let userGraphDescriptor = user.graphDescriptor || user.descriptor || '';
+        if (!userGraphDescriptor.startsWith('aad.') && !userGraphDescriptor.startsWith('msa.') && user.id) {
           try {
-            const downRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/memberships/${encodeURIComponent(pcaGroup.descriptor)}?direction=down&api-version=7.1-preview.1`, {
-              headers: { 'Authorization': auth, 'Accept': 'application/json' }
-            });
-            if (downRes.ok) {
-              const downData = await downRes.json();
-              const memberDescriptors = new Set((downData.value || []).map(m => m.memberDescriptor));
+            const descData = await this.fetchAdoAbsolute(
+              `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/descriptors/${encodeURIComponent(user.id)}?api-version=7.1-preview.1`,
+              auth
+            );
+            userGraphDescriptor = descData.value || '';
+          } catch (_) { }
+        }
 
-              if (userGraphDescriptor && memberDescriptors.has(userGraphDescriptor)) {
-                console.info(`[Auth] User ${user.displayName || user.id} verified as Organization Administrator via Graph downward descriptor match.`);
-                return true;
-              }
-
-              // Also check direct user identities inside PCA
-              for (const mDesc of Array.from(memberDescriptors).slice(0, 40)) {
-                try {
-                  const uRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/users/${encodeURIComponent(mDesc)}?api-version=7.1-preview.1`, {
-                    headers: { 'Authorization': auth, 'Accept': 'application/json' }
-                  });
-                  if (uRes.ok) {
-                    const uData = await uRes.json();
-                    const uMail = (uData.mailAddress || uData.principalName || '').toLowerCase();
-                    const uName = (uData.displayName || '').toLowerCase();
-                    if ((user.email && uMail === user.email) ||
-                      (user.displayName && uName === user.displayName.toLowerCase())) {
-                      console.info(`[Auth] User ${user.displayName} verified as Organization Administrator via Graph PCA member match.`);
-                      return true;
-                    }
-                  }
-                } catch (_) { }
-              }
+        if (userGraphDescriptor) {
+          try {
+            const upData = await this.fetchAdoAbsolute(
+              `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/memberships/${encodeURIComponent(userGraphDescriptor)}?direction=up&api-version=7.1-preview.1`,
+              auth
+            );
+            const parentDescriptors = (upData.value || []).map(m => m.containerDescriptor);
+            if (parentDescriptors.includes(pcaGroup.descriptor)) {
+              return true;
             }
           } catch (_) { }
         }
+
+        // 2b. Downward membership check by descriptor or verified email/UPN only (never displayName)
+        try {
+          const downData = await this.fetchAdoAbsolute(
+            `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/memberships/${encodeURIComponent(pcaGroup.descriptor)}?direction=down&api-version=7.1-preview.1`,
+            auth
+          );
+          const memberDescriptors = new Set((downData.value || []).map(m => m.memberDescriptor));
+
+          if (userGraphDescriptor && memberDescriptors.has(userGraphDescriptor)) {
+            return true;
+          }
+
+          for (const mDesc of Array.from(memberDescriptors).slice(0, 40)) {
+            try {
+              const uData = await this.fetchAdoAbsolute(
+                `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/users/${encodeURIComponent(mDesc)}?api-version=7.1-preview.1`,
+                auth
+              );
+              const uMail = (uData.mailAddress || uData.principalName || '').toLowerCase();
+              if (user.email && uMail && uMail === user.email) {
+                return true;
+              }
+            } catch (_) { }
+          }
+        } catch (_) { }
       }
     } catch (e) {
       console.warn('[Auth] Graph API admin check notice:', e);
@@ -1038,20 +1520,16 @@ window.HubApp = {
     // Strategy 3: Check via User Entitlements API
     if (user && user.id) {
       try {
-        const entUrl = `https://vsaex.dev.azure.com/${org}/_apis/userentitlements/${encodeURIComponent(user.id)}?api-version=7.1-preview.4`;
-        const entRes = await fetch(entUrl, {
-          headers: { 'Authorization': auth, 'Accept': 'application/json' }
+        const entUrl = `https://vsaex.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/userentitlements/${encodeURIComponent(user.id)}?api-version=7.1-preview.4`;
+        const entData = await this.fetchAdoAbsolute(entUrl, auth);
+        const isPcaAssignment = (entData.groupAssignments || []).some(ga => {
+          const gName = (ga.group?.displayName || ga.group?.principalName || '').trim().toLowerCase();
+          return gName === 'project collection administrators' ||
+            gName === 'organization administrators' ||
+            gName.endsWith('\\project collection administrators');
         });
-        if (entRes.ok) {
-          const entData = await entRes.json();
-          const isPcaAssignment = (entData.groupAssignments || []).some(ga => {
-            const gName = (ga.group?.displayName || ga.group?.principalName || '').toLowerCase();
-            return gName.includes('project collection administrators') || gName.includes('organization administrators');
-          });
-          if (isPcaAssignment) {
-            console.info(`[Auth] User ${user.displayName || user.id} verified as Organization Administrator via User Entitlements.`);
-            return true;
-          }
+        if (isPcaAssignment) {
+          return true;
         }
       } catch (e) {
         console.warn('[Auth] User Entitlements admin check notice:', e);
@@ -1060,16 +1538,10 @@ window.HubApp = {
 
     // Strategy 4: Check via Security Permissions (Collection root permission)
     try {
-      const secUrl = `https://dev.azure.com/${org}/_apis/permissions/3e65f728-f8bc-4ecd-adc8-7f5816b6c227/1?tokens=$&alwaysAllowAdministrators=true&api-version=7.1-preview.1`;
-      const secRes = await fetch(secUrl, {
-        headers: { 'Authorization': auth, 'Accept': 'application/json' }
-      });
-      if (secRes.ok) {
-        const secData = await secRes.json();
-        if (secData.value === true || (Array.isArray(secData.value) && secData.value[0] === true)) {
-          console.info(`[Auth] User ${user.displayName || user.id} verified as Organization Administrator via Security HasPermissions.`);
-          return true;
-        }
+      const secUrl = `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/permissions/3e65f728-f8bc-4ecd-adc8-7f5816b6c227/1?tokens=$&alwaysAllowAdministrators=true&api-version=7.1-preview.1`;
+      const secData = await this.fetchAdoAbsolute(secUrl, auth);
+      if (secData.value === true || (Array.isArray(secData.value) && secData.value[0] === true)) {
+        return true;
       }
     } catch (_) { }
 
@@ -1078,48 +1550,43 @@ window.HubApp = {
 
   async resolveAuthorizedProjects(org, auth, allProjects, user) {
     const authorizedNames = new Set();
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    if (!cleanOrg) return [];
 
     // Strategy 1: Fast Graph API Check - Upward memberships across all projects
     let userGraphDescriptor = user?.graphDescriptor || user?.descriptor || '';
     if (user && user.id && (!userGraphDescriptor.startsWith('aad.') && !userGraphDescriptor.startsWith('msa.'))) {
       try {
-        const descRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/descriptors/${encodeURIComponent(user.id)}?api-version=7.1-preview.1`, {
-          headers: { 'Authorization': auth, 'Accept': 'application/json' }
-        });
-        if (descRes.ok) {
-          const descData = await descRes.json();
-          userGraphDescriptor = descData.value || '';
-        }
+        const descData = await this.fetchAdoAbsolute(
+          `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/descriptors/${encodeURIComponent(user.id)}?api-version=7.1-preview.1`,
+          auth
+        );
+        userGraphDescriptor = descData.value || '';
       } catch (_) { }
     }
 
     if (userGraphDescriptor) {
       try {
-        const upRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/memberships/${encodeURIComponent(userGraphDescriptor)}?direction=up&api-version=7.1-preview.1`, {
-          headers: { 'Authorization': auth, 'Accept': 'application/json' }
-        });
-        if (upRes.ok) {
-          const upData = await upRes.json();
-          const containerDescriptors = (upData.value || []).map(m => m.containerDescriptor);
+        const upData = await this.fetchAdoAbsolute(
+          `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/memberships/${encodeURIComponent(userGraphDescriptor)}?direction=up&api-version=7.1-preview.1`,
+          auth
+        );
+        const containerDescriptors = (upData.value || []).map(m => m.containerDescriptor);
 
-          if (containerDescriptors.length > 0) {
-            // Resolve project-scoped group names matching format [ProjectName]\GroupName
-            await Promise.all(containerDescriptors.slice(0, 30).map(async (cDesc) => {
-              try {
-                const gRes = await fetch(`https://vssps.dev.azure.com/${org}/_apis/graph/groups/${encodeURIComponent(cDesc)}?api-version=7.1-preview.1`, {
-                  headers: { 'Authorization': auth, 'Accept': 'application/json' }
-                });
-                if (gRes.ok) {
-                  const gInfo = await gRes.json();
-                  const pName = gInfo.principalName || '';
-                  const match = pName.match(/^\[(.*?)\]\\/);
-                  if (match && match[1]) {
-                    authorizedNames.add(match[1].trim().toLowerCase());
-                  }
-                }
-              } catch (_) { }
-            }));
-          }
+        if (containerDescriptors.length > 0) {
+          await Promise.all(containerDescriptors.slice(0, 30).map(async (cDesc) => {
+            try {
+              const gInfo = await this.fetchAdoAbsolute(
+                `https://vssps.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/graph/groups/${encodeURIComponent(cDesc)}?api-version=7.1-preview.1`,
+                auth
+              );
+              const pName = gInfo.principalName || '';
+              const match = pName.match(/^\[(.*?)\]\\/);
+              if (match && match[1]) {
+                authorizedNames.add(match[1].trim().toLowerCase());
+              }
+            } catch (_) { }
+          }));
         }
       } catch (err) {
         console.warn('[Auth] Graph membership upward scan notice:', err);
@@ -1128,7 +1595,7 @@ window.HubApp = {
 
     // Strategy 2: Organization-level user teams query ($mine=true)
     try {
-      const teamsData = await this.fetchAdo(org, '_apis/teams?$mine=true&$top=500&api-version=7.1-preview.3', auth);
+      const teamsData = await this.fetchAdo(cleanOrg, '_apis/teams?$mine=true&$top=500&api-version=7.1-preview.3', auth);
       const teams = teamsData.value || [];
       teams.forEach(t => {
         if (t.projectName) authorizedNames.add(t.projectName.trim().toLowerCase());
@@ -1144,45 +1611,36 @@ window.HubApp = {
     // Strategy 3: User Entitlements API (projectEntitlements)
     if (user && user.id) {
       try {
-        const entUrl = `https://vsaex.dev.azure.com/${org}/_apis/userentitlements/${encodeURIComponent(user.id)}?api-version=7.1-preview.4`;
-        const entRes = await fetch(entUrl, {
-          headers: { 'Authorization': auth, 'Accept': 'application/json' }
+        const entUrl = `https://vsaex.dev.azure.com/${encodeURIComponent(cleanOrg)}/_apis/userentitlements/${encodeURIComponent(user.id)}?api-version=7.1-preview.4`;
+        const entData = await this.fetchAdoAbsolute(entUrl, auth);
+        (entData.projectEntitlements || []).forEach(pe => {
+          if (pe.projectRef?.name) authorizedNames.add(pe.projectRef.name.trim().toLowerCase());
         });
-        if (entRes.ok) {
-          const entData = await entRes.json();
-          (entData.projectEntitlements || []).forEach(pe => {
-            if (pe.projectRef?.name) authorizedNames.add(pe.projectRef.name.trim().toLowerCase());
-          });
-        }
       } catch (entErr) {
         console.warn('[Auth] User entitlements query notice:', entErr);
       }
     }
 
-    // Strategy 4: Project-scoped teams query ($mine=true) and explicit team member matching
+    // Strategy 4: Project-scoped teams query ($mine=true) and immutable ID/email member match (never displayName)
     const uncheckedProjects = allProjects.filter(p => !authorizedNames.has(p.name.trim().toLowerCase()));
     if (uncheckedProjects.length > 0) {
       await Promise.all(uncheckedProjects.map(async (p) => {
         try {
-          // Check if current user has any team in this project
-          const projTeams = await this.fetchAdo(org, `_apis/projects/${encodeURIComponent(p.name)}/teams?$mine=true&api-version=6.0`, auth);
+          const projTeams = await this.fetchAdo(cleanOrg, `_apis/projects/${encodeURIComponent(p.name)}/teams?$mine=true&api-version=6.0`, auth);
           if (projTeams && projTeams.value && projTeams.value.length > 0) {
             authorizedNames.add(p.name.trim().toLowerCase());
             return;
           }
 
-          // Check if current user's email/name/id is an explicit member in project teams
-          if (user && (user.email || user.displayName || user.id)) {
-            const allTeams = await this.fetchAdo(org, `_apis/projects/${encodeURIComponent(p.name)}/teams?$mine=false&$top=10&api-version=6.0`, auth);
+          if (user && (user.email || user.id)) {
+            const allTeams = await this.fetchAdo(cleanOrg, `_apis/projects/${encodeURIComponent(p.name)}/teams?$mine=false&$top=10&api-version=6.0`, auth);
             for (const team of (allTeams.value || [])) {
               try {
-                const memData = await this.fetchAdo(org, `_apis/projects/${encodeURIComponent(p.name)}/teams/${encodeURIComponent(team.id || team.name)}/members?api-version=6.0`, auth);
+                const memData = await this.fetchAdo(cleanOrg, `_apis/projects/${encodeURIComponent(p.name)}/teams/${encodeURIComponent(team.id || team.name)}/members?api-version=6.0`, auth);
                 const isMember = (memData.value || []).some(m => {
                   const id = m.identity || m;
                   const mEmail = (id.uniqueName || id.mailAddress || '').toLowerCase();
-                  const mName = (id.displayName || id.name || '').toLowerCase();
-                  return (user.email && mEmail === user.email) ||
-                    (user.displayName && mName === user.displayName.toLowerCase()) ||
+                  return (user.email && mEmail && mEmail === user.email) ||
                     (user.id && (id.id === user.id || m.id === user.id));
                 });
                 if (isMember) {
@@ -1202,27 +1660,37 @@ window.HubApp = {
     return allProjects.filter(p => authorizedNames.has(p.name.trim().toLowerCase()));
   },
 
-  async connectAndGoToStep3() {
-    const org = this.getOrg();
-    const pat = this.getPat();
+  async connectAndGoToStep3(opts = {}) {
+    const rawOrgInput = document.getElementById('targetOrg')?.value || '';
+    const org = opts.useActiveSession
+      ? (window.AzdoSecurity?.AuthManager?.getOrg() || this.getOrg())
+      : (window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(rawOrgInput) : this.getOrg());
+    const patInputEl = document.getElementById('targetPat');
+    const credential = opts.useActiveSession ? '' : (patInputEl?.value.trim() || '');
+    const authMode = document.getElementById('authModeSelect')?.value === 'bearer' ? 'bearer' : 'pat';
 
-    if (!org && !pat) {
-      document.getElementById('targetOrg')?.focus();
-      return this.showModal('Please enter both Organization Name and Personal Access Token (PAT).');
-    }
-    if (!org) {
-      document.getElementById('targetOrg')?.focus();
-      return this.showModal('Please enter the Organization Name.');
-    }
-    if (!pat) {
-      document.getElementById('targetPat')?.focus();
-      return this.showModal('Please enter your Personal Access Token (PAT).');
+    if (!opts.useActiveSession) {
+      if (!org && !credential) {
+        document.getElementById('targetOrg')?.focus();
+        return this.showModal('Please enter a valid Organization Name and Access Credential.');
+      }
+      if (!org) {
+        document.getElementById('targetOrg')?.focus();
+        return this.showModal('Please enter a valid Azure DevOps Organization Name (alphanumeric and hyphens only).');
+      }
+      if (!credential) {
+        patInputEl?.focus();
+        return this.showModal('Please enter your Personal Access Token (PAT) or Microsoft Entra ID Bearer token.');
+      }
     }
 
+    // Remember ONLY non-secret organization slug; NEVER persist PAT/tokens
+    localStorage.removeItem('ado_pat');
+    localStorage.removeItem('ado_saved');
     if (document.getElementById('chkRememberCreds')?.checked) {
-      localStorage.setItem('ado_saved', 'true');
       localStorage.setItem('ado_org', org);
-      localStorage.setItem('ado_pat', pat);
+    } else {
+      localStorage.removeItem('ado_org');
     }
 
     const btn = document.getElementById('btnConnect');
@@ -1232,11 +1700,21 @@ window.HubApp = {
     }
 
     try {
-      const auth = 'Basic ' + btoa(':' + pat);
+      if (!opts.useActiveSession && window.AzdoSecurity?.AuthManager) {
+        window.AzdoSecurity.AuthManager.setSession({ org, token: credential, authType: authMode });
+      }
+      const auth = this.getAuthHeader();
 
       // 1. Resolve Authenticated Identity
       this.currentUser = await this.getAuthenticatedUser(org, auth);
-      const userName = this.currentUser?.displayName || 'User';
+      if (!this.currentUser || !this.currentUser.id) {
+        throw new Error('Unable to verify authenticated Azure DevOps identity. Please verify your token and organization.');
+      }
+      this.recordOrgInHistory(org);
+      const userName = this.currentUser.displayName || 'User';
+
+      // Scrub credential from DOM input immediately after establishing in-memory session
+      if (patInputEl) patInputEl.value = '';
 
       // 2. Discover All Projects in Organization
       const data = await this.fetchAdo(org, '_apis/projects?api-version=7.1-preview.1&$top=500', auth);
@@ -1250,22 +1728,20 @@ window.HubApp = {
 
       let projects = [];
       if (isOrgAdmin) {
-        console.info(`[Auth] User "${userName}" is an Organization Administrator (Project Collection Administrator). Full access to all ${allProjects.length} organization projects granted.`);
         this.cachedProjects = allProjects;
         projects = allProjects;
       } else {
-        console.info(`[Auth] User "${userName}" is a standard user. Resolving provided/assigned projects only...`);
         this.setStatus(`Resolving provided projects for ${userName}...`, 'info');
         this.cachedProjects = await this.resolveAuthorizedProjects(org, auth, allProjects, this.currentUser);
         projects = this.cachedProjects;
       }
 
-      // 4. Populate Project Select with authorized projects
+      // 4. Populate Project Select with escaped authorized projects
       const select = document.getElementById('projectSelect');
       if (select) {
         if (projects.length > 0) {
           select.innerHTML = '<option value="">-- Choose Project --</option>' +
-            projects.map(p => `<option value="${p.name}">${p.name}</option>`).join('');
+            projects.map(p => `<option value="${this.escapeHtml(p.name)}">${this.escapeHtml(p.name)}</option>`).join('');
           select.disabled = false;
         } else {
           select.innerHTML = '<option value="">-- No Authorized Projects --</option>';
@@ -1284,10 +1760,11 @@ window.HubApp = {
 
       const connText = document.getElementById('suiteConnectionText');
       if (connText) {
+        const safeUser = this.escapeHtml(userName);
         if (isOrgAdmin) {
-          connText.innerHTML = `<span class="portal-role-tag org-admin-tag" title="Organization Administrator: Full access to all projects">👑 Org Admin</span> ${userName} (${projects.length} Projects)`;
+          connText.innerHTML = `<span class="portal-role-tag org-admin-tag" title="Organization Administrator: Full access to all projects">👑 Org Admin</span> ${safeUser} (${projects.length} Projects)`;
         } else {
-          connText.innerHTML = `<span class="portal-role-tag user-tag" title="Project Member: Access restricted to assigned projects">👤 Member</span> ${userName} (${projects.length} Assigned Project${projects.length === 1 ? '' : 's'})`;
+          connText.innerHTML = `<span class="portal-role-tag user-tag" title="Project Member: Access restricted to assigned projects">👤 Member</span> ${safeUser} (${projects.length} Assigned Project${projects.length === 1 ? '' : 's'})`;
         }
       }
 
@@ -1301,14 +1778,17 @@ window.HubApp = {
         this.setStatus(`Access Notice: No assigned project memberships found for ${userName}. Please contact your organization administrator to be added as a project member.`, 'warning');
       } else {
         this.setStatus(`Authenticated as ${userName}. Found ${projects.length} assigned project${projects.length === 1 ? '' : 's'}. Only projects provided to your account are accessible.`, 'success');
+      }
 
-        // If regular user belongs to only 1 project, auto-select it immediately for seamless UX
-        if (projects.length === 1 && select) {
-          select.value = projects[0].name;
-          await this.handleProjectSelect();
-        }
+      if (opts.hostProject && select && projects.some(p => p.name === opts.hostProject)) {
+        select.value = opts.hostProject;
+        await this.handleProjectSelect();
+      } else if (projects.length === 1 && select) {
+        select.value = projects[0].name;
+        await this.handleProjectSelect();
       }
     } catch (e) {
+      window.AzdoSecurity?.AuthManager?.clearSession('auth_failed');
       this.showModal(`Azure DevOps Authentication Error: ${e.message}`);
     } finally {
       if (btn) {
@@ -1376,14 +1856,14 @@ window.HubApp = {
 
     // Pre-fetch repos for the selected project
     try {
-      const auth = 'Basic ' + btoa(':' + this.getPat());
+      const auth = this.getAuthHeader();
       const data = await this.fetchAdo(this.getOrg(), `${encodeURIComponent(project)}/_apis/git/repositories?api-version=7.1-preview.1`, auth);
       this.cachedRepos = data.value || [];
       this.cachedRepos.sort((a, b) => a.name.localeCompare(b.name));
 
       const repoOptions = '<option value="">-- Choose Repository --</option>' +
         '<option value="-- All Repositories --">-- All Repositories --</option>' +
-        this.cachedRepos.map(r => `<option value="${r.name}">${r.name}</option>`).join('');
+        this.cachedRepos.map(r => `<option value="${this.escapeHtml(r.name)}">${this.escapeHtml(r.name)}</option>`).join('');
       ['repoSelect', 'repoModRepoSelect', 'policyRepoFilterSelect', 'policyRepoSelect', 'prRepoFilterSelect', 'prRepoSelect'].forEach(id => {
         const el = document.getElementById(id);
         if (el) {
@@ -1455,9 +1935,13 @@ window.HubApp = {
 
     if (window.RepoModule) {
       window.RepoModule.branches = [];
+      window.RepoModule.filteredBranches = [];
       window.RepoModule.prs = [];
+      window.RepoModule.filteredPrs = [];
       window.RepoModule.policies = [];
+      window.RepoModule.filteredPolicies = [];
       window.RepoModule.currentRepoLabel = '';
+      window.RepoModule.currentPat = '';
       window.RepoModule.staleBranchesCount = 0;
       window.RepoModule.activePrsCount = 0;
       window.RepoModule.completedPrsCount = 0;
@@ -1641,6 +2125,8 @@ window.HubApp = {
     // Show corresponding section in main dashboard
     const allViews = [
       'view-dashboard',
+      'view-executive',
+      'view-devsecops',
       'view-repositories',
       'view-policies',
       'view-prs',
@@ -1694,9 +2180,6 @@ window.HubApp = {
     if (!project) return;
 
     switch (this.currentView) {
-      case 'overallwork':
-        this.execOverallWorkFetch();
-        break;
       case 'repositories':
         this.execRepoInspect('repositories');
         break;
@@ -1727,6 +2210,12 @@ window.HubApp = {
       case 'dashboard':
         this.execDashboardFetch();
         break;
+      case 'executive':
+        this.execExecutiveFetch();
+        break;
+      case 'devsecops':
+        this.execDevSecOpsFetch();
+        break;
     }
   },
 
@@ -1747,12 +2236,12 @@ window.HubApp = {
         await window.RepoModule.inspectPolicies(
           this.getOrg(),
           project,
-          this.getPat(),
+          '',
           repoInput,
           this.cachedRepos
         );
         this.setStatus(`Branch policies loaded successfully for ${repoInput}.`, 'success');
-      } catch (e) { this.setStatus(e.message, 'error'); }
+      } catch (e) { this.setStatus(e.message, 'error', () => this.execRepoInspect(view)); }
     } else if (view === 'prs') {
       const repoInput = document.getElementById('prRepoFilterSelect')?.value || document.getElementById('prRepoSelect')?.value || '';
       if (!repoInput) {
@@ -1764,12 +2253,12 @@ window.HubApp = {
         await window.RepoModule.inspectPrs(
           this.getOrg(),
           project,
-          this.getPat(),
+          '',
           repoInput,
           this.cachedRepos
         );
         this.setStatus(`Pull requests loaded successfully for ${repoInput}.`, 'success');
-      } catch (e) { this.setStatus(e.message, 'error'); }
+      } catch (e) { this.setStatus(e.message, 'error', () => this.execRepoInspect(view)); }
     } else {
       const repoInput = document.getElementById('repoSelect')?.value || document.getElementById('repoModRepoSelect')?.value || '';
       if (!repoInput) {
@@ -1781,12 +2270,12 @@ window.HubApp = {
         await window.RepoModule.inspectRepositories(
           this.getOrg(),
           project,
-          this.getPat(),
+          '',
           repoInput,
           this.cachedRepos
         );
         this.setStatus(`Repository matrix loaded successfully for ${repoInput}.`, 'success');
-      } catch (e) { this.setStatus(e.message, 'error'); }
+      } catch (e) { this.setStatus(e.message, 'error', () => this.execRepoInspect(view)); }
     }
   },
 
@@ -1798,11 +2287,11 @@ window.HubApp = {
       await window.AccessModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('accessSearchInput')?.value.trim() || document.getElementById('targetAccessUserQuery')?.value.trim() || ''
       );
       this.setStatus('Security groups & permissions loaded successfully.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execAccessFetch()); }
   },
 
   async execActivityFetch() {
@@ -1811,20 +2300,20 @@ window.HubApp = {
     try {
       this.setStatus('Scanning user activity and commit history...', 'info');
       if (!this.cachedRepos.length) {
-        const auth = 'Basic ' + btoa(':' + this.getPat());
+        const auth = this.getAuthHeader();
         const data = await this.fetchAdo(this.getOrg(), `${encodeURIComponent(project)}/_apis/git/repositories?api-version=7.1-preview.1`, auth);
         this.cachedRepos = data.value || [];
       }
       await window.ActivityModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('activitySearchInput')?.value.trim() || document.getElementById('targetUserQuery')?.value.trim() || '',
         parseInt(document.getElementById('userTimeframeDays')?.value || '90', 10),
         this.cachedRepos
       );
       this.setStatus('User commit activity and PRs loaded.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execActivityFetch()); }
   },
 
   async execPipelineFetch() {
@@ -1835,12 +2324,12 @@ window.HubApp = {
       await window.PipelineModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('pipelineRunsTop')?.value || '50',
         document.getElementById('pipelineDeploymentFilter')?.value || 'all'
       );
       this.setStatus('Pipeline build & release deployment metrics loaded.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execPipelineFetch()); }
   },
 
   async execWorkItemsFetch() {
@@ -1851,11 +2340,11 @@ window.HubApp = {
       await window.WorkItemModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('targetWorkItemUser')?.value.trim() || ''
       );
       this.setStatus('Work items & backlog status loaded.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execWorkItemsFetch()); }
   },
 
   async execAgentPoolsFetch() {
@@ -1866,11 +2355,11 @@ window.HubApp = {
       await window.AgentPoolModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('agentPoolTypeSelect')?.value || 'all'
       );
       this.setStatus('Agent pools & infrastructure telemetry loaded.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execAgentPoolsFetch()); }
   },
 
   async execServiceConnectionsFetch() {
@@ -1881,15 +2370,37 @@ window.HubApp = {
       await window.ServiceConnectionModule.fetch(
         this.getOrg(),
         project,
-        this.getPat(),
+        '',
         document.getElementById('scTypeSelect')?.value || 'all',
         document.getElementById('scSearchInput')?.value.trim() || document.getElementById('targetScQuery')?.value.trim() || ''
       );
       this.setStatus('Service connections & cloud integrations loaded.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execServiceConnectionsFetch()); }
   },
 
+  async execExecutiveFetch() {
+    const scope = document.getElementById('execScopeSelect')?.value || 'project';
+    const project = scope === 'org' ? (document.getElementById('projectSelect')?.value || this.cachedProjects[0]?.name || '') : this.validateProjectSelection();
+    if (!project && scope !== 'org') return;
+    const daysVal = document.getElementById('execDaysSelect')?.value || '30';
+    const customFrom = daysVal === 'custom' ? (document.getElementById('execDateFrom')?.value || null) : null;
+    const customTo = daysVal === 'custom' ? (document.getElementById('execDateTo')?.value || null) : null;
+    try {
+      this.setStatus('Computing Executive DORA & governance telemetry...', 'info');
+      await window.ExecutiveModule.fetch(this.getOrg(), project, scope, daysVal === 'custom' ? 30 : daysVal, customFrom, customTo);
+      this.setStatus('Executive Intelligence report generated.', 'success');
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execExecutiveFetch()); }
+  },
 
+  async execDevSecOpsFetch() {
+    const project = this.validateProjectSelection();
+    if (!project) return;
+    try {
+      this.setStatus('Running DevSecOps security posture audit...', 'info');
+      await window.DevSecOpsModule.fetch(this.getOrg(), project);
+      this.setStatus('DevSecOps security audit completed.', 'success');
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execDevSecOpsFetch()); }
+  },
 
   async execDashboardFetch() {
     const project = document.getElementById('projectSelect')?.value;
@@ -1908,10 +2419,10 @@ window.HubApp = {
       await window.DashboardModule.init(
         this.getOrg(),
         project,
-        this.getPat()
+        ''
       );
       this.setStatus('Azure DevOps Widget Dashboard loaded successfully.', 'success');
-    } catch (e) { this.setStatus(e.message, 'error'); }
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execDashboardFetch()); }
   },
 
   renderChart(labels, values, label) {
@@ -1979,19 +2490,28 @@ window.HubApp = {
       alert('No permissions data available to export.');
       return;
     }
+    const safeCell = (val) => window.AzdoSecurity ? window.AzdoSecurity.sanitizeCsvCell(val) : String(val ?? '');
     const exportData = window.AccessModule.items.map(r => ({
-      'Project': r.ProjectName,
-      'Security Group Name': r.GroupName,
-      'Role': r.GroupRole,
-      'User Display Name': r.UserDisplayName,
-      'User Principal / Email': r.MailAddress || r.UserPrincipal
+      'Project': safeCell(r.ProjectName),
+      'Security Group Name': safeCell(r.GroupName),
+      'Role': safeCell(r.GroupRole),
+      'Group Type': safeCell(r.GroupType),
+      'Total Members': r.MembersCount || 0,
+      'Members': safeCell(r.MembersStr),
+      'Assigned Permissions': safeCell(r.Permissions)
     }));
 
     if (window.XLSX) {
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(exportData);
       XLSX.utils.book_append_sheet(wb, ws, 'Permissions');
-      XLSX.writeFile(wb, `${document.getElementById('projectSelect')?.value || 'Project'}_Permissions.xlsx`);
+      XLSX.writeFile(wb, `${(document.getElementById('projectSelect')?.value || 'Project').replace(/[^a-zA-Z0-9_-]/g, '_')}_Permissions.xlsx`);
+    } else if (window.AzdoExport?.downloadXlsx) {
+      const headers = ['Project', 'Security Group Name', 'Role', 'Group Type', 'Total Members', 'Members', 'Assigned Permissions'];
+      const rows = window.AccessModule.items.map(r => [
+        r.ProjectName, r.GroupName, r.GroupRole, r.GroupType, r.MembersCount || 0, r.MembersStr || '', r.Permissions || ''
+      ]);
+      window.AzdoExport.downloadXlsx([{ name: 'Permissions', headers, rows }], `${(document.getElementById('projectSelect')?.value || 'Project').replace(/[^a-zA-Z0-9_-]/g, '_')}_Permissions.xlsx`);
     } else {
       this.exportActiveCSV();
     }
@@ -2005,8 +2525,8 @@ window.HubApp = {
 
     const toCsvRow = (arr) => arr.map(val => {
       if (val === undefined || val === null) return '""';
-      const s = String(val);
-      return `"${s.replace(/"/g, '""')}"`;
+      const safe = window.AzdoSecurity ? window.AzdoSecurity.sanitizeCsvCell(val) : String(val);
+      return `"${safe.replace(/"/g, '""')}"`;
     }).join(',');
 
     let headers = [];
@@ -2052,7 +2572,7 @@ window.HubApp = {
     }
     // 2. BRANCH POLICIES VIEW
     else if (view === 'policies' && window.RepoModule) {
-      const list = window.RepoModule.policies || [];
+      const list = window.RepoModule.filteredPolicies || window.RepoModule.policies || [];
       if (list.length > 0) {
         headers = [
           'PROJECT NAME',
@@ -2086,7 +2606,7 @@ window.HubApp = {
     }
     // 3. PULL REQUESTS VIEW
     else if (view === 'prs' && window.RepoModule) {
-      const list = window.RepoModule.prs || [];
+      const list = window.RepoModule.filteredPrs || window.RepoModule.prs || [];
       if (list.length > 0) {
         headers = [
           'PR ID',
@@ -2144,7 +2664,7 @@ window.HubApp = {
           r.trigger || '',
           r.author || '',
           r.buildResult || '',
-          r.hasRelease ? `${r.releaseName || ''} (${r.releaseEnvironment || ''})` : '-',
+          r.hasRelease ? `${r.releaseName || ''} (${(r.environments || []).map(e => `${e.name}: ${e.rawStatus}`).join('; ')})` : 'None',
           r.overallStatusLabel || r.overallCicdState || '',
           r.buildFinishTime || '-',
           r.deployFinishTime || '-',
@@ -2173,9 +2693,9 @@ window.HubApp = {
           p.poolId ? `#${p.poolId}` : (p.id ? `#${p.id}` : ''),
           p.isHosted ? 'Azure Hosted' : 'Self-Hosted',
           p.authorName || p.author || 'Azure System',
-          p.isHosted ? 'Elastic Cloud' : `${p.onlineAgents || 0} / ${p.size || 0} Online`,
-          p.agentVersion || '-',
-          p.isHosted ? 'Hosted Managed' : (p.onlineAgents > 0 ? `${p.onlineAgents} Online` : 'No Agents Online'),
+          p.isHosted ? 'Elastic Cloud' : `${p.onlineAgentsCount || 0} / ${p.size || 0} Online`,
+          p.recentVersion || '-',
+          p.isHosted ? 'Hosted Managed' : (p.onlineAgentsCount > 0 ? `${p.onlineAgentsCount} Online` : 'No Agents Online'),
           p.autoProvision ? 'Auto-Provisioned' : 'Manual'
         ]);
         entityName = 'agent pools';
@@ -2194,8 +2714,10 @@ window.HubApp = {
           'AUTHOR NAME',
           'AUTHENTICATION TYPE',
           'CONNECTION STATUS',
+          'PIPELINE ACCESS',
           'SERVICE PRINCIPAL / APP ID',
           'EXPIRATION DATE',
+          'TARGET URL',
           'LAST UPDATED'
         ];
         rows = list.map(c => [
@@ -2203,11 +2725,13 @@ window.HubApp = {
           c.id || '',
           c.type || '',
           rawProject || '',
-          c.authorName || 'Platform Managed',
+          c.createdBy || c.author || 'Library / System',
           c.scheme || '',
           (c.isReady && !c.isExpired && !c.isDisabled) ? 'Operational / Ready' : 'Action Required / Inactive',
+          c.pipelineAccess || 'Unknown',
           c.appId || 'Platform Managed',
           c.expirationDate || 'No Expiration',
+          c.url || '',
           c.lastUpdatedDate || 'Synchronized'
         ]);
         entityName = 'service connections';
@@ -2307,6 +2831,33 @@ window.HubApp = {
       }
     }
 
+    // 9b. EXECUTIVE INSIGHTS VIEW
+    else if (view === 'executive' && window.ExecutiveModule?.lastReport?.projects?.length) {
+      const list = window.ExecutiveModule.lastReport.projects;
+      headers = [
+        'PROJECT', 'PERIOD DAYS', 'DEPLOY FREQ (/DAY)', 'MEDIAN LEAD TIME (HRS)', 'CHANGE FAILURE RATE (%)',
+        'MTTR (HRS)', 'PIPELINE SUCCESS (%)', 'AVG BUILD DURATION (MIN)', 'WORK ITEMS COMPLETED',
+        'POLICY COMPLIANCE (%)', 'SERVICE CONNECTION POSTURE (%)', 'PROJECT HEALTH (%)', 'REPORTED AT'
+      ];
+      rows = list.map(p => [
+        p.project, String(p.periodDays), p.deployFreqPerDay ?? 'Unavailable', p.medianLeadTimeHours ?? 'Insufficient Data',
+        p.cfrPct ?? 'Insufficient Data', p.mttrHours ?? 'Insufficient Data', p.pipelineSuccessRatePct ?? 'Insufficient Data',
+        p.avgBuildDurationMin ?? 'Unavailable', String(p.completedWiCount), p.policyCompliancePct ?? 'Unavailable',
+        p.scPosturePct ?? 'Unavailable', p.healthScore ?? 'Insufficient Data', window.ExecutiveModule.lastReport.generatedAt
+      ]);
+      entityName = 'executive project reports';
+      defaultFilename = `AzureDevOps_ExecutiveInsights_${cleanProject}_${timestamp}.csv`;
+    }
+
+    // 9c. DEVSECOPS FINDINGS VIEW
+    else if (view === 'devsecops' && window.DevSecOpsModule?.filteredFindings?.length) {
+      const list = window.DevSecOpsModule.filteredFindings;
+      headers = ['SEVERITY', 'DOMAIN', 'FINDING', 'RESOURCE', 'STATUS', 'SOURCE', 'REMEDIATION'];
+      rows = list.map(f => [f.severity, f.domain, f.title, f.resource, f.state, f.source, f.remediation]);
+      entityName = 'security findings';
+      defaultFilename = `AzureDevOps_DevSecOps_${cleanProject}_${timestamp}.csv`;
+    }
+
     // FALLBACK: If no active module dataset was available, extract from visible DOM table
     if (rows.length === 0) {
       const visibleTable = document.querySelector('#mainDashboard section:not(.hidden) table') || document.querySelector('#mainDashboard table');
@@ -2317,7 +2868,10 @@ window.HubApp = {
       let csv = [];
       visibleTable.querySelectorAll('tr').forEach(row => {
         let cols = [];
-        row.querySelectorAll('th, td').forEach(c => cols.push(`"${c.innerText.replace(/"/g, '""')}"`));
+        row.querySelectorAll('th, td').forEach(c => {
+          const safe = window.AzdoSecurity ? window.AzdoSecurity.sanitizeCsvCell(c.innerText) : c.innerText;
+          cols.push(`"${safe.replace(/"/g, '""')}"`);
+        });
         csv.push(cols.join(','));
       });
       if (csv.length <= 1) {
@@ -2354,11 +2908,7 @@ window.HubApp = {
   },
 
   escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str || '');
   },
 
   bindProjectPickerEvents() {
@@ -2416,6 +2966,7 @@ window.HubApp = {
     this.populateDashboardProjectMenu();
     menu?.classList.remove('hidden');
     picker?.classList.add('active');
+    picker?.setAttribute('aria-expanded', 'true');
     if (searchInput) {
       searchInput.value = '';
       setTimeout(() => searchInput.focus(), 50);
@@ -2427,6 +2978,7 @@ window.HubApp = {
     const picker = document.getElementById('azDashTeamPicker');
     menu?.classList.add('hidden');
     picker?.classList.remove('active');
+    picker?.setAttribute('aria-expanded', 'false');
   },
 
   populateDashboardProjectMenu() {
@@ -2449,7 +3001,7 @@ window.HubApp = {
     const html = scopeHeader + projects.map(p => {
       const isSelected = p.name === currentProject;
       return `
-        <div class="az-dash-project-item ${isSelected ? 'selected' : ''}" data-project="${self.escapeHtml(p.name)}">
+        <div class="az-dash-project-item ${isSelected ? 'selected' : ''}" role="option" tabindex="0" aria-selected="${isSelected ? 'true' : 'false'}" data-project="${self.escapeHtml(p.name)}">
           <svg class="az-dash-project-item-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="3" width="7" height="7"></rect>
             <rect x="14" y="3" width="7" height="7"></rect>
@@ -2465,7 +3017,7 @@ window.HubApp = {
     listEl.innerHTML = html;
 
     listEl.querySelectorAll('.az-dash-project-item').forEach(item => {
-      item.addEventListener('click', (e) => {
+      const pickProject = () => {
         const projName = item.dataset.project;
         const select = document.getElementById('projectSelect');
         if (select) {
@@ -2473,6 +3025,13 @@ window.HubApp = {
         }
         self.closeDashboardProjectMenu();
         self.handleProjectSelect();
+      };
+      item.addEventListener('click', pickProject);
+      item.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          pickProject();
+        }
       });
     });
   }

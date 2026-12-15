@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+/* System Azure Portal Typography Stack (Offline & CSP Safe) */
 
 /* ==========================================================================
    DESIGN TOKENS & COLOR PALETTES
@@ -14,6 +14,10 @@ body.theme-light {
   --azure-surface-alt: #f8fafc;
   --azure-border: #e2e8f0;
   --azure-border-light: #cbd5e1;
+  --azure-bg: var(--azure-canvas);
+  --bg-card: var(--azure-surface);
+  --border-color: var(--azure-border);
+  --bg-hover: var(--azure-surface-hover);
 
   /* Top Portal Suite Bar */
   --portal-header-bg: #ffffff;
@@ -71,8 +75,8 @@ body.theme-light {
   /* Typography */
   --text-main: #0f172a;
   --text-secondary: #334155;
-  --text-muted: #64748b;
-  --text-dim: #94a3b8;
+  --text-muted: #475569;
+  --text-dim: #64748b;
 
   /* Shadows & Radii */
   --radius-xs: 4px;
@@ -105,6 +109,10 @@ body.theme-dark {
   --azure-surface-alt: #121c27;
   --azure-border: #283648;
   --azure-border-light: #36485e;
+  --azure-bg: var(--azure-canvas);
+  --bg-card: var(--azure-surface);
+  --border-color: var(--azure-border);
+  --bg-hover: var(--azure-surface-hover);
 
   --portal-header-bg: #111a26;
   --portal-header-border: #283648;
@@ -158,7 +166,7 @@ body.theme-dark {
   --text-main: #ffffff;
   --text-secondary: #cbd5e1;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #94a3b8;
 
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.45);
@@ -1237,8 +1245,9 @@ body.theme-dark .feature-item {
 }
 
 .theme-dark .portal-kpi-card {
-  background: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: var(--azure-surface);
+  color: var(--text-main);
+  border: 1px solid var(--azure-border);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
 }
 
@@ -2485,7 +2494,7 @@ body.theme-dark .tile-yellow {
 }
 
 .tile-cyan {
-  background: #00bcf2;
+  background: #0369a1;
   color: #ffffff;
 }
 
@@ -3005,9 +3014,9 @@ body.theme-dark .az-active-pipe-lbl {
   justify-content: center;
   flex-shrink: 0;
 }
-.az-pipe-rank.rank-1 { background: #eab308; }
-.az-pipe-rank.rank-2 { background: #94a3b8; }
-.az-pipe-rank.rank-3 { background: #d97706; }
+.az-pipe-rank.rank-1 { background: #eab308; color: #0f172a; }
+.az-pipe-rank.rank-2 { background: #475569; color: #ffffff; }
+.az-pipe-rank.rank-3 { background: #b45309; color: #ffffff; }
 
 .az-pipe-name {
   font-size: 12px;
@@ -3128,11 +3137,91 @@ body.theme-dark .az-pipe-type-badge.type-release {
     height: calc(100vh - 50px);
     z-index: 500;
     box-shadow: var(--shadow-lg);
+    transition: transform 0.2s ease;
   }
   .app-layout.sidebar-collapsed .portal-sidebar {
     transform: translateX(-100%);
     width: 240px;
   }
+  .auth-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .portal-kpi-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .blade-tabs {
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .azure-portal-header {
+    height: auto;
+    min-height: 50px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .portal-breadcrumbs,
+  .portal-divider,
+  .portal-title .sub-brand {
+    display: none;
+  }
+  .az-dashboard-header-bar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .az-dash-project-menu {
+    width: min(320px, 90vw);
+  }
+  .portal-kpi-summary-strip {
+    grid-template-columns: 1fr;
+  }
+  .blade-prop-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Accessibility & Keyboard Navigation */
+.sr-skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 9999;
+  background: var(--azure-blue);
+  color: #ffffff;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 700;
+  border-radius: 0 0 6px 0;
+}
+.sr-skip-link:focus {
+  left: 8px;
+  top: 8px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex="0"]:focus-visible {
+  outline: 2px solid var(--azure-blue) !important;
+  outline-offset: 2px !important;
+}
+
+.portal-table thead th.sortable-th {
+  cursor: pointer;
+  user-select: none;
+}
+.portal-table thead th.sortable-th:hover {
+  color: var(--azure-blue);
+}
+.sort-indicator {
+  font-size: 10px;
+  margin-left: 4px;
+  opacity: 0.75;
 }
 
 /* ==========================================================================
@@ -4158,4 +4247,480 @@ body.theme-dark .commit-hash-link {
 body.theme-dark .badge-default-branch {
   background: rgba(45, 212, 191, 0.2);
   color: #2dd4bf;
+}
+
+/* Embedded Azure DevOps Host Iframe Mode */
+body.azdo-embedded-host {
+  min-height: 100vh;
+}
+body.azdo-embedded-host .azure-portal-header {
+  height: 40px;
+}
+body.azdo-embedded-host #btnLogoHome,
+body.azdo-embedded-host #btnSwitchOrg,
+body.azdo-embedded-host #btnLogout {
+  display: none;
+}
+body.azdo-embedded-host .portal-app-shell {
+  min-height: calc(100vh - 40px);
+}
+
+/* ==========================================================================
+   COMPREHENSIVE MULTI-DEVICE RESPONSIVE DESIGN
+   Mobile (<480px / <=640px), Tablet (<=768px / <=960px),
+   Laptop (<=1366px), Desktop (1367-1919px), Big Displays (>=1600px / 1920px / 2400px)
+   ========================================================================== */
+
+html {
+  overflow-x: clip;
+}
+
+.portal-main-content,
+.portal-card-container,
+.module-container,
+.az-dashboard-wrapper,
+.az-widget-card,
+.data-view {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.portal-card-container {
+  overflow-x: clip;
+}
+
+.portal-table-wrapper,
+.az-dash-table-wrapper {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.portal-path-bar,
+.blade-subtitle,
+.blade-title {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.header-left,
+.header-right {
+  min-width: 0;
+}
+
+.portal-status-chip {
+  height: 32px;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#suiteConnectionText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.portal-tool-btn {
+  height: 32px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+.portal-tool-btn svg {
+  flex-shrink: 0;
+}
+
+/* Big Monitors & 4K / Ultrawide Displays (>= 1600px) */
+@media (min-width: 1600px) {
+  :root,
+  body.theme-light,
+  body.theme-dark {
+    --blade-width: min(780px, 46vw);
+  }
+
+  .az-chart-box {
+    height: 260px !important;
+  }
+
+  .module-summary-grid.grid-8 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1920px) {
+  :root,
+  body.theme-light,
+  body.theme-dark {
+    --blade-width: min(860px, 42vw);
+  }
+
+  .portal-main-content {
+    padding: 24px 36px 48px;
+  }
+
+  #screen-step1,
+  #screen-step2,
+  #screen-step3 > * {
+    max-width: 1840px;
+    width: 100%;
+    margin-inline: auto;
+  }
+
+  .welcome-card,
+  .auth-card {
+    max-width: 860px;
+    padding: 38px 44px;
+  }
+
+  .az-chart-box {
+    height: 280px !important;
+  }
+}
+
+@media (min-width: 2400px) {
+  :root,
+  body.theme-light,
+  body.theme-dark {
+    --blade-width: min(940px, 38vw);
+  }
+
+  .az-kpi-summary-grid {
+    gap: 20px;
+  }
+
+  .az-widget-grid {
+    gap: 20px;
+  }
+}
+
+/* Standard Laptops (<= 1366px) */
+@media (max-width: 1366px) {
+  .portal-main-content {
+    padding: 16px 18px 32px;
+  }
+
+  .portal-sidebar {
+    width: 224px;
+  }
+
+  .module-header-bar,
+  .az-dashboard-header-bar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .module-summary-grid.grid-5 {
+    grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  }
+
+  .portal-status-chip {
+    max-width: 210px;
+  }
+}
+
+/* Tablets Landscape & Small Laptops (<= 1024px) */
+@media (max-width: 1024px) {
+  .az-kpi-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .az-widget-col-8,
+  .az-widget-col-6,
+  .az-widget-col-4,
+  .az-widget-col-5,
+  .az-widget-col-7,
+  .az-widget-col-3 {
+    grid-column: span 12;
+  }
+
+  .module-summary-grid.grid-8,
+  .module-summary-grid.grid-6,
+  .module-summary-grid.grid-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .module-toolbar,
+  .az-dash-actions {
+    flex-wrap: wrap;
+  }
+}
+
+/* Tablets Portrait & Mobile Drawer Breakpoint (<= 960px) */
+@media (max-width: 960px) {
+  .btn-label-desktop {
+    display: none;
+  }
+
+  .portal-sidebar {
+    position: fixed;
+    left: 0;
+    top: 50px;
+    width: 256px;
+    height: calc(100vh - 50px);
+    z-index: 1250;
+    box-shadow: var(--shadow-lg);
+    transform: translateX(0);
+    transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+
+  .app-layout.sidebar-collapsed .portal-sidebar {
+    transform: translateX(-100%);
+    width: 256px;
+    pointer-events: none;
+  }
+
+  .azure-blade-panel {
+    width: min(92vw, 680px);
+    max-width: 92vw;
+  }
+}
+
+/* Tablets & Large Phones (<= 768px) */
+@media (max-width: 768px) {
+  .portal-main-content {
+    padding: 12px 12px 28px;
+  }
+
+  .portal-page-header {
+    align-items: flex-start;
+    gap: 10px;
+  }
+
+  .portal-page-title {
+    font-size: 19px;
+  }
+
+  .page-meta-chips,
+  .meta-chip {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .project-dropdown-select {
+    max-width: 100%;
+  }
+
+  .portal-card-header,
+  .portal-filter-bar,
+  .portal-search-bar {
+    padding: 10px 12px;
+  }
+
+  .module-header-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .module-toolbar {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .mod-control-group {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
+  .mod-select,
+  .mod-input,
+  .portal-select {
+    max-width: 100%;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .portal-kpi-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Mobile Devices (<= 640px) */
+@media (max-width: 640px) {
+  .azure-portal-header {
+    height: auto;
+    min-height: 48px;
+    padding: 8px 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .header-left {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .header-right {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .portal-status-chip {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    height: 32px;
+    font-size: 11px;
+    padding: 0 8px;
+  }
+
+  .portal-tool-btn {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 12px;
+    gap: 5px;
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  #btnThemeToggle.portal-tool-btn {
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+  }
+
+  .portal-breadcrumbs,
+  .portal-divider,
+  .portal-title .sub-brand {
+    display: none;
+  }
+
+  .welcome-card,
+  .auth-card {
+    padding: 20px 16px;
+    border-radius: var(--radius-md);
+  }
+
+  .hub-hero-title-img {
+    width: min(230px, 68vw);
+    border-radius: 24px;
+  }
+
+  .az-dashboard-wrapper {
+    padding: 12px 10px 24px;
+  }
+
+  .az-dashboard-header-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .az-dash-team-picker {
+    max-width: 100%;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .az-dash-actions {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .az-dash-project-menu {
+    width: min(320px, calc(100vw - 24px));
+    left: 0;
+  }
+
+  .az-kpi-summary-grid,
+  .portal-kpi-summary-strip,
+  .az-tile-grid-container {
+    grid-template-columns: 1fr;
+  }
+
+  .card-quick-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .card-action-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .filter-group-row,
+  .filter-input-group {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .azure-blade-panel {
+    width: 100vw;
+    max-width: 100vw;
+  }
+
+  .blade-header {
+    padding: 12px 14px;
+  }
+
+  .blade-header-top {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .blade-body {
+    padding: 14px 12px;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+  }
+
+  .modal-card {
+    max-width: calc(100vw - 20px);
+    padding: 18px 14px;
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+}
+
+/* Extra-Small Phones (<= 480px) */
+@media (max-width: 480px) {
+  .portal-tool-btn {
+    height: 32px;
+    padding: 0 8px;
+    font-size: 11px;
+    gap: 4px;
+  }
+
+  #btnThemeToggle.portal-tool-btn {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+  }
+
+  .portal-main-content {
+    padding: 8px 8px 20px;
+  }
+
+  .module-summary-grid.grid-8,
+  .module-summary-grid.grid-6,
+  .module-summary-grid.grid-5 {
+    grid-template-columns: 1fr;
+  }
+
+  .welcome-card,
+  .auth-card {
+    padding: 16px 12px;
+  }
+
+  #btnDashFullscreen {
+    display: none;
+  }
+
+  #dashEditModal [style*="grid-template-columns:1fr 1fr"] {
+    grid-template-columns: 1fr !important;
+  }
+
+  .az-chart-box {
+    height: 190px !important;
+  }
 }

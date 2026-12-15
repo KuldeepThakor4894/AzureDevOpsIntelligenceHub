@@ -1,4 +1,4 @@
-﻿// Azure DevOps Intelligence Hub - Work Items & Backlog Module
+// Azure DevOps Intelligence Hub - Work Items & Backlog Module
 window.WorkItemModule = {
   items: [],
   allItems: [],
@@ -12,6 +12,14 @@ window.WorkItemModule = {
   filterType: 'all',
   filterStatus: 'all',
   eventsBound: false,
+
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
+  sanitizeUrl(url, fallback = '#') {
+    return window.AzdoSecurity ? window.AzdoSecurity.sanitizeUrl(url, fallback) : (url || fallback);
+  },
 
   initEvents() {
     if (this.eventsBound) return;
@@ -31,37 +39,15 @@ window.WorkItemModule = {
       this.filterStatus = e.target.value || 'all';
       this.filterAndRender();
     });
-
-    document.getElementById('wiProjectSelect')?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
-    });
-
-    document.getElementById('btnRefreshWorkItems')?.addEventListener('click', () => {
-      this.refreshCurrent();
-    });
-
-    document.getElementById('btnMoreWorkItems')?.addEventListener('click', () => {
-      this.render(true);
-    });
-
-    document.getElementById('targetWorkItemUser')?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        this.refreshCurrent();
-      }
-    });
   },
 
   refreshCurrent() {
     const org = window.HubApp.getOrg();
     const project = document.getElementById('projectSelect')?.value || '';
-    const pat = window.HubApp.getPat();
     const userQuery = document.getElementById('targetWorkItemUser')?.value || '';
-    if (org && project && pat) {
-      this.fetch(org, project, pat, userQuery);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || '';
+    if (org && project && auth) {
+      this.fetch(org, project, '', userQuery);
     }
   },
 
@@ -75,11 +61,13 @@ window.WorkItemModule = {
   },
 
   async fetch(org, project, pat, userQuery) {
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    this.currentPat = pat;
+    this.currentPat = '';
     this.currentUserQuery = userQuery;
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+    if (!cleanOrg || !auth) throw new Error('Authentication session is missing or expired.');
     const cleanProject = project.trim();
     const cleanUserQuery = (userQuery || '').trim();
 
@@ -93,10 +81,10 @@ window.WorkItemModule = {
     }
     wiql += ` ORDER BY [System.ChangedDate] DESC`;
 
-    // 2. Execute WIQL Query POST
+    // 2. Execute WIQL Query POST (raise limit to 1000 with full batched detail fetching)
     let ids = [];
     try {
-      const wiqlUrl = `https://dev.azure.com/${org}/${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=100&api-version=6.0`;
+      const wiqlUrl = `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(cleanProject)}/_apis/wit/wiql?$top=1000&api-version=6.0`;
       let qRes = await fetch(wiqlUrl, {
         method: 'POST',
         headers: {
@@ -123,7 +111,7 @@ window.WorkItemModule = {
 
       if (qRes.ok) {
         const qData = await qRes.json();
-        ids = (qData.workItems || []).map(w => w.id).slice(0, 100);
+        ids = (qData.workItems || []).map(w => w.id);
       }
     } catch (wiqlErr) {
       console.warn('WIQL query error:', wiqlErr);
@@ -141,18 +129,18 @@ window.WorkItemModule = {
       return;
     }
 
-    // 4. Batch Fetch Work Item Details in chunks of 50
+    // 4. Batch Fetch Work Item Details in chunks of 50 with errorPolicy=omit (no whole-chunk drop)
     let allWorkItems = [];
     const chunkSize = 50;
     for (let i = 0; i < ids.length; i += chunkSize) {
       const chunkIds = ids.slice(i, i + chunkSize);
       try {
         const detailsData = await window.HubApp.fetchAdo(
-          org,
-          `${encodeURIComponent(cleanProject)}/_apis/wit/workitems?ids=${chunkIds.join(',')}&$expand=all&api-version=6.0`,
+          cleanOrg,
+          `${encodeURIComponent(cleanProject)}/_apis/wit/workitems?ids=${chunkIds.join(',')}&$expand=all&errorPolicy=omit&api-version=6.0`,
           auth
         );
-        allWorkItems = allWorkItems.concat(detailsData.value || []);
+        allWorkItems = allWorkItems.concat((detailsData.value || []).filter(Boolean));
       } catch (detErr) {
         console.warn('Work items batch detail error:', detErr);
       }
@@ -167,16 +155,21 @@ window.WorkItemModule = {
 
       let assignedName = 'Unassigned';
       let assignedEmail = '';
-      if (f['System.AssignedTo']) {
-        assignedName = f['System.AssignedTo'].displayName || f['System.AssignedTo'].name || f['System.AssignedTo'];
-        assignedEmail = f['System.AssignedTo'].uniqueName || f['System.AssignedTo'].mailAddress || '';
+      const rawAssigned = f['System.AssignedTo'];
+      if (rawAssigned) {
+        if (typeof rawAssigned === 'object') {
+          assignedName = rawAssigned.displayName || rawAssigned.name || rawAssigned.uniqueName || 'Assigned User';
+          assignedEmail = rawAssigned.uniqueName || rawAssigned.mailAddress || '';
+        } else {
+          assignedName = String(rawAssigned);
+        }
       }
 
       const priorityVal = f['Microsoft.VSTS.Common.Priority'] !== undefined ? f['Microsoft.VSTS.Common.Priority'] : null;
       const areaPath = f['System.AreaPath'] || cleanProject;
       const iterationPath = f['System.IterationPath'] || cleanProject;
-      const createdDate = f['System.CreatedDate'] ? new Date(f['System.CreatedDate']).toLocaleDateString() : 'â€”';
-      const updatedDate = f['System.ChangedDate'] ? new Date(f['System.ChangedDate']).toLocaleDateString() : 'â€”';
+      const createdDate = f['System.CreatedDate'] ? new Date(f['System.CreatedDate']).toLocaleDateString() : '—';
+      const updatedDate = f['System.ChangedDate'] ? new Date(f['System.ChangedDate']).toLocaleDateString() : '—';
       const dueDateRaw = f['Microsoft.VSTS.Scheduling.DueDate'] || f['Custom.DueDate'];
       const dueDate = dueDateRaw ? new Date(dueDateRaw).toLocaleDateString() : 'Not Available';
 
@@ -202,7 +195,7 @@ window.WorkItemModule = {
         createdDate: createdDate,
         updatedDate: updatedDate,
         dueDate: dueDate,
-        url: w._links?.html?.href || `https://dev.azure.com/${org}/${encodeURIComponent(cleanProject)}/_workitems/edit/${w.id}`,
+        url: w._links?.html?.href || `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(cleanProject)}/_workitems/edit/${encodeURIComponent(w.id)}`,
         rawWorkItem: w
       };
     });
@@ -328,32 +321,34 @@ window.WorkItemModule = {
   },
 
   getTypeBadge(type) {
+    const safeType = this.escapeHtml(type || 'Item');
     const t = (type || '').toLowerCase();
     if (t.includes('bug')) {
-      return `<span class="badge badge-failed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>Bug</span>`;
+      return `<span class="badge badge-failed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>${safeType}</span>`;
     } else if (t.includes('epic')) {
-      return `<span class="badge badge-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>Epic</span>`;
+      return `<span class="badge badge-purple"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>${safeType}</span>`;
     } else if (t.includes('feature')) {
-      return `<span class="badge badge-inprogress"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Feature</span>`;
+      return `<span class="badge badge-inprogress"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>${safeType}</span>`;
     } else if (t.includes('task')) {
-      return `<span class="badge badge-active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>Task</span>`;
+      return `<span class="badge badge-active"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>${safeType}</span>`;
     }
-    return `<span class="badge badge-blue">${type}</span>`;
+    return `<span class="badge badge-blue">${safeType}</span>`;
   },
 
   getStateBadge(state, isBlocked) {
-    if (isBlocked) {
-      return `<span class="badge badge-failed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>Blocked</span>`;
-    }
+    const safeState = this.escapeHtml(state || 'Unknown');
+    const blockedChip = isBlocked
+      ? ` <span class="badge badge-failed" style="font-size:10px; padding:1px 5px;" title="Blocked">Blocked</span>`
+      : '';
     const s = (state || '').toLowerCase();
     if (s.includes('active') || s.includes('progress') || s.includes('doing') || s.includes('committed')) {
-      return `<span class="badge badge-inprogress">${state}</span>`;
+      return `<span class="badge badge-inprogress">${safeState}</span>${blockedChip}`;
     } else if (s.includes('closed') || s.includes('done') || s.includes('resolved') || s.includes('completed')) {
-      return `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>${state}</span>`;
+      return `<span class="badge badge-succeeded"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>${safeState}</span>${blockedChip}`;
     } else if (s.includes('new') || s.includes('to do') || s.includes('proposed')) {
-      return `<span class="badge badge-blue">${state}</span>`;
+      return `<span class="badge badge-blue">${safeState}</span>${blockedChip}`;
     }
-    return `<span class="badge badge-canceled">${state}</span>`;
+    return `<span class="badge badge-canceled">${safeState}</span>${blockedChip}`;
   },
 
   getPriorityBadge(priority) {
@@ -368,7 +363,7 @@ window.WorkItemModule = {
     } else if (p >= 4) {
       return `<span class="badge badge-canceled">P${p}</span>`;
     }
-    return `<span>${priority}</span>`;
+    return `<span>${this.escapeHtml(priority)}</span>`;
   },
 
   render(append = false) {
@@ -396,18 +391,20 @@ window.WorkItemModule = {
       const globalIdx = this.index + localIdx;
       const tr = document.createElement('tr');
       tr.title = 'Click to inspect Work Item Blade in Azure Boards format';
+      const safeWiUrl = this.escapeHtml(this.sanitizeUrl(w.url, '#'));
+      const safeTitle = this.escapeHtml(w.title);
       tr.innerHTML = `
-        <td><a href="${w.url}" target="_blank" rel="noopener noreferrer" class="commit-hash-link"><code>#${w.id}</code></a></td>
-        <td style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${w.title}"><strong>${w.title}</strong></td>
+        <td><a href="${safeWiUrl}" target="_blank" rel="noopener noreferrer" class="commit-hash-link"><code>#${this.escapeHtml(w.id)}</code></a></td>
+        <td style="max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${safeTitle}"><strong>${safeTitle}</strong></td>
         <td>${this.getTypeBadge(w.type)}</td>
-        <td>${w.assigned}</td>
+        <td>${this.escapeHtml(w.assigned)}</td>
         <td>${this.getStateBadge(w.state, w.isBlocked)}</td>
         <td>${this.getPriorityBadge(w.priority)}</td>
-        <td><code>${w.areaPath}</code></td>
-        <td><code>${w.iterationPath}</code></td>
-        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${w.createdDate}</td>
-        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${w.updatedDate}</td>
-        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${w.dueDate}</td>
+        <td><code>${this.escapeHtml(w.areaPath)}</code></td>
+        <td><code>${this.escapeHtml(w.iterationPath)}</code></td>
+        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${this.escapeHtml(w.createdDate)}</td>
+        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${this.escapeHtml(w.updatedDate)}</td>
+        <td style="font-size:12px; color:var(--text-muted); white-space:nowrap;">${this.escapeHtml(w.dueDate)}</td>
       `;
       tr.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;
@@ -454,7 +451,7 @@ window.WorkItemModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">WORK ITEM ID</span>
-                <span class="blade-kv-value"><code>#${w.id}</code></span>
+                <span class="blade-kv-value"><code>#${this.escapeHtml(w.id)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">WORK ITEM TYPE</span>
@@ -470,31 +467,31 @@ window.WorkItemModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">ASSIGNED TO</span>
-                <span class="blade-kv-value">${w.assigned} ${w.assignedEmail ? '(' + w.assignedEmail + ')' : ''}</span>
+                <span class="blade-kv-value">${this.escapeHtml(w.assigned)} ${w.assignedEmail ? '(' + this.escapeHtml(w.assignedEmail) + ')' : ''}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">AREA PATH</span>
-                <span class="blade-kv-value"><code>${w.areaPath}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(w.areaPath)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">ITERATION PATH</span>
-                <span class="blade-kv-value"><code>${w.iterationPath}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(w.iterationPath)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">CREATION DATE</span>
-                <span class="blade-kv-value">${w.createdDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(w.createdDate)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">LAST UPDATED</span>
-                <span class="blade-kv-value">${w.updatedDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(w.updatedDate)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">DUE DATE</span>
-                <span class="blade-kv-value">${w.dueDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(w.dueDate)}</span>
               </div>
               <div class="blade-kv-item" style="grid-column: 1 / -1;">
                 <span class="blade-kv-label">TITLE / SUMMARY</span>
-                <span class="blade-kv-value" style="font-size:13.5px; font-weight:600; color:var(--text-main); margin-top:2px;">${w.title}</span>
+                <span class="blade-kv-value" style="font-size:13.5px; font-weight:600; color:var(--text-main); margin-top:2px;">${this.escapeHtml(w.title)}</span>
               </div>
             </div>
           </div>

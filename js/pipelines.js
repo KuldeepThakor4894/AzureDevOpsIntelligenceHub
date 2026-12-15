@@ -1,4 +1,4 @@
-﻿// Azure DevOps Intelligence Hub - Pipelines & Release Management Module
+// Azure DevOps Intelligence Hub - Pipelines & Release Management Module
 window.PipelineModule = {
   runs: [],
   allProcessedRuns: [],
@@ -13,15 +13,75 @@ window.PipelineModule = {
   eventsBound: false,
 
   formatDuration(start, finish) {
-    if (!start || !finish) return 'â€”';
+    if (!start || !finish) return '—';
     const s = new Date(start);
     const f = new Date(finish);
-    if (isNaN(s.getTime()) || isNaN(f.getTime())) return 'â€”';
+    if (isNaN(s.getTime()) || isNaN(f.getTime())) return '—';
     const diffSec = Math.max(0, Math.floor((f - s) / 1000));
     const m = Math.floor(diffSec / 60);
     const sec = diffSec % 60;
     if (m === 0) return `${sec}s`;
     return `${m}m ${sec}s`;
+  },
+
+  normalizeReleaseEnvStatus(env, releaseId, allDeployments) {
+    const rawStatus = env.status;
+    const statusStr = String(rawStatus || '').toLowerCase();
+    const deploySteps = env.deploySteps || [];
+    const lastStep = deploySteps.length > 0 ? deploySteps[deploySteps.length - 1] : null;
+
+    // Evaluate latest deploy step first so an earlier succeeded attempt never masks a newer failure/cancellation
+    // Release EnvironmentStatus: 0=Undefined, 1=NotStarted, 2=InProgress, 4=Succeeded, 8=Canceled, 16=Rejected, 32=PartiallySucceeded, 64=Scheduled
+    // Release DeploymentStatus:  0=Undefined, 1=NotDeployed, 2=InProgress, 4=Succeeded, 8=PartiallySucceeded, 16=Failed
+    if (rawStatus === 16 || statusStr === '16' || statusStr.includes('fail') || statusStr.includes('reject')) {
+      return 'failed';
+    }
+    if (rawStatus === 2 || statusStr === '2' || statusStr.includes('progress') || statusStr.includes('queued') || statusStr === '64' || rawStatus === 64 || statusStr.includes('scheduled')) {
+      return 'inProgress';
+    }
+    if (rawStatus === 8 || statusStr === '8' || statusStr.includes('cancel') || statusStr.includes('skip')) {
+      return 'canceled';
+    }
+    if (rawStatus === 4 || rawStatus === 32 || rawStatus === 128 || statusStr === '4' || statusStr === '32' || statusStr === '128' ||
+      statusStr.includes('succeed') || statusStr.includes('success') || statusStr.includes('completed') || statusStr.includes('partially')) {
+      return 'succeeded';
+    }
+
+    if (lastStep) {
+      const sStatus = String(lastStep.status || '').toLowerCase();
+      const dStatus = String(lastStep.deploymentStatus || '').toLowerCase();
+      const oStatus = String(lastStep.operationStatus || '').toLowerCase();
+      if (lastStep.status === 16 || lastStep.deploymentStatus === 16 || sStatus.includes('fail') || sStatus.includes('reject') || dStatus.includes('fail') || oStatus.includes('phasefailed')) {
+        return 'failed';
+      }
+      if (lastStep.status === 2 || lastStep.deploymentStatus === 2 || sStatus.includes('progress') || sStatus.includes('queued') || dStatus.includes('progress') || oStatus.includes('phaseinprogress')) {
+        return 'inProgress';
+      }
+      if (lastStep.status === 8 || sStatus.includes('cancel')) {
+        return 'canceled';
+      }
+      if (lastStep.status === 4 || lastStep.status === 32 || lastStep.deploymentStatus === 4 || lastStep.deploymentStatus === 8 ||
+        sStatus.includes('succeed') || sStatus.includes('success') || sStatus.includes('partially') || dStatus.includes('succeed') || dStatus.includes('success') || dStatus.includes('partially') || oStatus.includes('phasesucceeded')) {
+        return 'succeeded';
+      }
+    }
+
+    const matchingDep = (allDeployments || []).find(d => {
+      return (
+        String(d.release?.id) === String(releaseId) &&
+        (String(d.releaseEnvironment?.id) === String(env.id) ||
+         (d.releaseEnvironment?.name || '').toLowerCase() === (env.name || '').toLowerCase())
+      );
+    });
+    if (matchingDep) {
+      const depStatus = String(matchingDep.deploymentStatus || matchingDep.status || '').toLowerCase();
+      const opStatus = String(matchingDep.operationStatus || '').toLowerCase();
+      if (matchingDep.deploymentStatus === 16 || depStatus.includes('fail') || depStatus.includes('reject') || opStatus.includes('phasefailed')) return 'failed';
+      if (matchingDep.deploymentStatus === 2 || depStatus.includes('inprog') || depStatus.includes('queued') || opStatus.includes('phaseinprogress')) return 'inProgress';
+      if (depStatus.includes('cancel')) return 'canceled';
+      if (matchingDep.deploymentStatus === 4 || matchingDep.deploymentStatus === 8 || depStatus.includes('succeed') || depStatus.includes('success') || depStatus.includes('partially') || opStatus.includes('phasesucceeded')) return 'succeeded';
+    }
+    return 'notStarted';
   },
 
   matchBranchToEnvType(branchName) {
@@ -60,36 +120,19 @@ window.PipelineModule = {
       this.filterAndRender();
     });
 
-    // Note: Do not auto-fetch on runs count change. User selects scope and clicks "Fetch Runs"
     document.getElementById('pipelineRunsTop')?.addEventListener('change', () => {
       // Keeps selected value ready for Fetch Runs execution
-    });
-
-    document.getElementById('pipelineProjectSelect')?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
-    });
-
-    document.getElementById('btnRefreshPipelines')?.addEventListener('click', () => {
-      this.refreshCurrent();
-    });
-
-    document.getElementById('btnMorePipelines')?.addEventListener('click', () => {
-      this.render(true);
     });
   },
 
   refreshCurrent() {
     const org = window.HubApp.getOrg();
     const project = document.getElementById('projectSelect')?.value || '';
-    const pat = window.HubApp.getPat();
     const topRuns = document.getElementById('pipelineRunsTop')?.value || 50;
     const filter = document.getElementById('pipelineDeploymentFilter')?.value || 'all';
-    if (org && project && pat) {
-      this.fetch(org, project, pat, topRuns, filter);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || '';
+    if (org && project && auth) {
+      this.fetch(org, project, '', topRuns, filter);
     }
   },
 
@@ -102,16 +145,27 @@ window.PipelineModule = {
     }
   },
 
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
+  sanitizeUrl(url, fallback = '#') {
+    return window.AzdoSecurity ? window.AzdoSecurity.sanitizeUrl(url, fallback) : (url || fallback);
+  },
+
   async fetch(org, project, pat, topRuns, deploymentFilter) {
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+    if (!cleanOrg || !auth) throw new Error('Authentication session is missing or expired.');
     const topLimit = parseInt(topRuns, 10) || 50;
-    this.pageSize = topLimit;
+    this.pageSize = 25;
     const deployFilter = (deploymentFilter || 'all').toLowerCase();
     let allBuilds = [];
     let allReleases = [];
     let allDeployments = [];
+    let yamlEnvRecordsByBuildId = {};
     const releaseDetailCache = {};
 
     window.HubApp.setStatus(`Fetching builds and matching release pipelines for "${project}"...`, 'info');
@@ -122,7 +176,7 @@ window.PipelineModule = {
       if (releaseDetailCache[releaseId]) return releaseDetailCache[releaseId];
 
       try {
-        const resUrl = `https://vsrm.dev.azure.com/${org}/${encodeURIComponent(project)}/_apis/release/releases/${releaseId}?api-version=7.1-preview.8`;
+        const resUrl = `https://vsrm.dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_apis/release/releases/${encodeURIComponent(releaseId)}?api-version=7.1-preview.8`;
         const res = await fetch(resUrl, { headers: { 'Authorization': auth, 'Accept': 'application/json' } });
         if (res.ok) {
           const data = await res.json();
@@ -173,7 +227,7 @@ window.PipelineModule = {
     // 2. Concurrently fetch Release Management Deployments & Releases
     const fetchReleasesPromise = async () => {
       try {
-        const releasesUrl = `https://vsrm.dev.azure.com/${org}/${encodeURIComponent(project)}/_apis/release/releases?api-version=7.1-preview.8&$top=100&$expand=environments,artifacts`;
+        const releasesUrl = `https://vsrm.dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_apis/release/releases?api-version=7.1-preview.8&$top=100&$expand=environments,artifacts`;
         const res = await fetch(releasesUrl, { headers: { 'Authorization': auth, 'Accept': 'application/json' } });
         if (res.ok) {
           const rData = await res.json();
@@ -186,7 +240,7 @@ window.PipelineModule = {
       }
 
       try {
-        const deployUrl = `https://vsrm.dev.azure.com/${org}/${encodeURIComponent(project)}/_apis/release/deployments?api-version=7.1-preview.1&$top=200`;
+        const deployUrl = `https://vsrm.dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_apis/release/deployments?api-version=7.1-preview.1&$top=200`;
         const dRes = await fetch(deployUrl, { headers: { 'Authorization': auth, 'Accept': 'application/json' } });
         if (dRes.ok) {
           const dData = await dRes.json();
@@ -194,6 +248,36 @@ window.PipelineModule = {
         }
       } catch (dErr) {
         console.warn('Deployments query notice:', dErr);
+      }
+
+      // Query official YAML Environment Deployment Records to verify real YAML deployments
+      try {
+        const envData = await window.HubApp.fetchAdo(cleanOrg, `${encodeURIComponent(project)}/_apis/distributedtask/environments?api-version=7.1-preview.1`, auth);
+        const projectEnvs = (envData?.value || []).slice(0, 15);
+        await Promise.all(projectEnvs.map(async (envItem) => {
+          try {
+            const recData = await window.HubApp.fetchAdo(
+              cleanOrg,
+              `${encodeURIComponent(project)}/_apis/distributedtask/environments/${encodeURIComponent(envItem.id)}/environmentdeploymentrecords?top=50&api-version=7.1-preview.1`,
+              auth
+            );
+            (recData?.value || []).forEach(rec => {
+              const ownerId = String(rec.owner?.id || '');
+              if (!ownerId) return;
+              if (!yamlEnvRecordsByBuildId[ownerId]) yamlEnvRecordsByBuildId[ownerId] = [];
+              yamlEnvRecordsByBuildId[ownerId].push({
+                envId: envItem.id,
+                envName: envItem.name || `Env #${envItem.id}`,
+                result: String(rec.result || '').toLowerCase(),
+                finishTime: rec.finishTime || rec.startTime || null,
+                planId: rec.planId || '',
+                stageName: rec.stageName || ''
+              });
+            });
+          } catch (_) { }
+        }));
+      } catch (envErr) {
+        console.warn('YAML environment deployment records query notice:', envErr);
       }
     };
 
@@ -206,15 +290,16 @@ window.PipelineModule = {
       deploy_pending: 0,
       build_failed: 0,
       in_progress: 0,
-      build_only: 0
+      build_only: 0,
+      canceled: 0
     };
 
     const processedRuns = await Promise.all(allBuilds.map(async (b, idx) => {
       let rawResult = (b.result || b.status || 'unknown').toLowerCase();
       let buildResult = 'unknown';
 
-      if (rawResult.includes('success')) {
-        buildResult = 'succeeded';
+      if (rawResult.includes('succeed') || rawResult.includes('success')) {
+        buildResult = rawResult.includes('partially') ? 'partiallySucceeded' : 'succeeded';
       } else if (rawResult.includes('fail')) {
         buildResult = 'failed';
       } else if (rawResult.includes('progress') || rawResult.includes('notstarted') || rawResult.includes('running')) {
@@ -284,159 +369,43 @@ window.PipelineModule = {
       let releaseUrl = '';
       let releaseId = null;
       let latestDeployTimeRaw = null;
+      let effectiveBuildFinishRaw = b.finishTime || null;
 
       if (linkedRelease) {
-        releaseName = linkedRelease.name;
         releaseId = linkedRelease.id;
-        releaseDefName = linkedRelease.releaseDefinition?.name || 'Release Pipeline';
-        releaseUrl = `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_releaseProgress?_a=release-pipeline-progress&releaseId=${linkedRelease.id}`;
-
-        if (linkedRelease.modifiedOn) latestDeployTimeRaw = linkedRelease.modifiedOn;
-        if (linkedRelease.createdOn && !latestDeployTimeRaw) latestDeployTimeRaw = linkedRelease.createdOn;
+        releaseDefName = linkedRelease.releaseDefinition?.name || '';
+        releaseName = releaseDefName && releaseDefName !== linkedRelease.name
+          ? `${releaseDefName} (${linkedRelease.name})`
+          : (linkedRelease.name || releaseDefName || 'Release Pipeline');
+        if (!releaseDefName) releaseDefName = 'Release Pipeline';
+        releaseUrl = linkedRelease._links?.web?.href || `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_releaseProgress?_a=release-pipeline-progress&releaseId=${linkedRelease.id}`;
 
         // Fetch detailed release to get live, non-truncated environment statuses and step execution results
         const fullRelease = (await getFullRelease(releaseId)) || linkedRelease;
         const rawEnvironments = fullRelease.environments || linkedRelease.environments || [];
 
-        environments = rawEnvironments.map(env => {
-          if (env.modifiedOn) {
-            if (!latestDeployTimeRaw || new Date(env.modifiedOn) > new Date(latestDeployTimeRaw)) {
-              latestDeployTimeRaw = env.modifiedOn;
-            }
+        const matchingDeployments = (allDeployments || []).filter(d => String(d.release?.id) === String(releaseId));
+        matchingDeployments.forEach(d => {
+          const comp = d.completedOn;
+          if (comp && (!latestDeployTimeRaw || new Date(comp) > new Date(latestDeployTimeRaw))) {
+            latestDeployTimeRaw = comp;
           }
+        });
+
+        environments = rawEnvironments.map(env => {
           if (env.deploySteps && env.deploySteps.length > 0) {
             env.deploySteps.forEach(step => {
-              const sDate = step.lastModifiedOn || step.modifiedOn || step.queuedOn;
+              const sDate = step.lastModifiedOn || step.modifiedOn;
               if (sDate && (!latestDeployTimeRaw || new Date(sDate) > new Date(latestDeployTimeRaw))) {
                 latestDeployTimeRaw = sDate;
               }
             });
           }
-
-          const rawStatus = env.status;
-          const statusStr = String(rawStatus || '').toLowerCase();
-          const deploySteps = env.deploySteps || [];
-          const lastStep = deploySteps.length > 0 ? deploySteps[deploySteps.length - 1] : null;
-
-          let normalizedEnvStatus = 'notStarted';
-
-          // Comprehensive check across env status, deploySteps, tasks, operationStatus, and allDeployments
-          const hasSucceededStep = deploySteps.some(step => {
-            const sStatus = String(step.status || '').toLowerCase();
-            const dStatus = String(step.deploymentStatus || '').toLowerCase();
-            const oStatus = String(step.operationStatus || '').toLowerCase();
-            return (
-              step.status === 4 ||
-              step.status === 8 ||
-              step.deploymentStatus === 4 ||
-              step.deploymentStatus === 8 ||
-              sStatus.includes('success') ||
-              sStatus.includes('completed') ||
-              sStatus.includes('partially') ||
-              dStatus.includes('success') ||
-              dStatus.includes('completed') ||
-              dStatus.includes('partially') ||
-              oStatus.includes('phasesucceeded') ||
-              oStatus.includes('approved') ||
-              (step.tasks && step.tasks.length > 0 && step.tasks.some(t => {
-                const ts = String(t.status || '').toLowerCase();
-                return ts.includes('success') || ts.includes('complete');
-              }))
-            );
-          });
-
-          const hasFailedStep = deploySteps.some(step => {
-            const sStatus = String(step.status || '').toLowerCase();
-            const dStatus = String(step.deploymentStatus || '').toLowerCase();
-            const oStatus = String(step.operationStatus || '').toLowerCase();
-            return (
-              step.status === 16 ||
-              step.status === 32 ||
-              step.deploymentStatus === 16 ||
-              step.deploymentStatus === 32 ||
-              sStatus.includes('fail') ||
-              sStatus.includes('reject') ||
-              dStatus.includes('fail') ||
-              dStatus.includes('reject') ||
-              oStatus.includes('phasefailed')
-            );
-          });
-
-          const hasInProgressStep = deploySteps.some(step => {
-            const sStatus = String(step.status || '').toLowerCase();
-            const dStatus = String(step.deploymentStatus || '').toLowerCase();
-            const oStatus = String(step.operationStatus || '').toLowerCase();
-            return (
-              step.status === 2 ||
-              step.deploymentStatus === 2 ||
-              sStatus.includes('progress') ||
-              sStatus.includes('queued') ||
-              sStatus.includes('running') ||
-              dStatus.includes('progress') ||
-              dStatus.includes('queued') ||
-              oStatus.includes('phaseinprogress')
-            );
-          });
-
-          // Check Azure DevOps integer enums and string statuses:
-          // 4 = Succeeded, 32 = PartiallySucceeded, 128 = PartiallySucceeded, 2 = InProgress, 16 = Rejected/Failed, 8 = Canceled, 1 = NotStarted
-          if (
-            rawStatus === 4 ||
-            rawStatus === 32 ||
-            rawStatus === 128 ||
-            statusStr === '4' ||
-            statusStr === '32' ||
-            statusStr === '128' ||
-            statusStr.includes('success') ||
-            statusStr.includes('completed') ||
-            statusStr.includes('partially') ||
-            hasSucceededStep
-          ) {
-            normalizedEnvStatus = 'succeeded';
-          } else if (
-            rawStatus === 16 ||
-            statusStr === '16' ||
-            statusStr.includes('fail') ||
-            statusStr.includes('reject') ||
-            hasFailedStep
-          ) {
-            normalizedEnvStatus = 'failed';
-          } else if (
-            rawStatus === 2 ||
-            statusStr === '2' ||
-            statusStr.includes('progress') ||
-            statusStr.includes('queued') ||
-            statusStr.includes('scheduled') ||
-            hasInProgressStep
-          ) {
-            normalizedEnvStatus = 'inProgress';
-          } else if (
-            rawStatus === 8 ||
-            statusStr === '8' ||
-            statusStr.includes('cancel') ||
-            statusStr.includes('skip')
-          ) {
-            normalizedEnvStatus = 'canceled';
-          } else {
-            // Check deployments list fallback
-            const matchingDep = allDeployments.find(d => {
-              return (
-                String(d.release?.id) === String(releaseId) &&
-                (String(d.releaseEnvironment?.id) === String(env.id) ||
-                 (d.releaseEnvironment?.name || '').toLowerCase() === (env.name || '').toLowerCase())
-              );
-            });
-
-            if (matchingDep) {
-              const depStatus = String(matchingDep.deploymentStatus || matchingDep.status || '').toLowerCase();
-              const opStatus = String(matchingDep.operationStatus || '').toLowerCase();
-              if (depStatus.includes('success') || depStatus.includes('completed') || opStatus.includes('phasesucceeded') || opStatus.includes('approved')) normalizedEnvStatus = 'succeeded';
-              else if (depStatus.includes('fail') || depStatus.includes('reject') || opStatus.includes('phasefailed')) normalizedEnvStatus = 'failed';
-              else if (depStatus.includes('inprog') || depStatus.includes('queued') || opStatus.includes('phaseinprogress')) normalizedEnvStatus = 'inProgress';
-              else if (depStatus.includes('cancel')) normalizedEnvStatus = 'canceled';
-            }
+          if (env.modifiedOn && (!latestDeployTimeRaw || new Date(env.modifiedOn) > new Date(latestDeployTimeRaw))) {
+            latestDeployTimeRaw = env.modifiedOn;
           }
 
+          const normalizedEnvStatus = this.normalizeReleaseEnvStatus(env, releaseId, allDeployments);
           let displayStatus = 'Not Started';
           if (normalizedEnvStatus === 'succeeded') displayStatus = 'Succeeded';
           else if (normalizedEnvStatus === 'failed') displayStatus = 'Failed';
@@ -452,84 +421,106 @@ window.PipelineModule = {
         });
 
       } else if (b.id) {
-        // If no classic release is linked, check if this is a Multi-Stage YAML Pipeline with deployment stages
+        // Verify authentic YAML Environment deployment records first, then genuine timeline stages
+        const envRecs = yamlEnvRecordsByBuildId[String(b.id)] || [];
+        let timelineRecords = [];
         try {
-          const timelineUrl = `${encodeURIComponent(project)}/_apis/build/builds/${b.id}/timeline?api-version=6.0`;
-          const tData = await window.HubApp.fetchAdo(org, timelineUrl, auth);
-          const records = tData.records || [];
-          const stages = records.filter(r => r.type === 'Stage');
+          const timelineUrl = `${encodeURIComponent(project)}/_apis/build/builds/${encodeURIComponent(b.id)}/timeline?api-version=6.0`;
+          const tData = await window.HubApp.fetchAdo(cleanOrg, timelineUrl, auth);
+          timelineRecords = tData.records || [];
+        } catch (_) { }
 
-          if (stages.length > 1) {
-            const deployStages = stages.filter(s => {
-              const sName = (s.name || '').toLowerCase();
-              return sName.includes('deploy') || sName.includes('release') || sName.includes('prod') || sName.includes('dev') || sName.includes('qa') || sName.includes('staging') || sName.includes('uat');
-            });
-
-            const candidateStages = deployStages.length ? deployStages : stages.slice(1);
-            if (candidateStages.length > 0) {
-              releaseName = `${b.definition?.name || 'Pipeline'} Stages`;
-              releaseDefName = 'YAML Multi-Stage Deployment';
-              releaseUrl = b._links?.web?.href || `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_build/results?buildId=${b.id}`;
-
-              environments = candidateStages.map(s => {
-                let normStatus = 'notStarted';
-                const sResult = (s.result || s.state || '').toLowerCase();
-                if (sResult.includes('success') || sResult.includes('completed')) normStatus = 'succeeded';
-                else if (sResult.includes('fail') || sResult.includes('rejected')) normStatus = 'failed';
-                else if (sResult.includes('inprog') || sResult.includes('running')) normStatus = 'inProgress';
-                else if (sResult.includes('cancel') || sResult.includes('skipped')) normStatus = 'notStarted';
-
-                let displayStatus = 'Not Started';
-                if (normStatus === 'succeeded') displayStatus = 'Succeeded';
-                else if (normStatus === 'failed') displayStatus = 'Failed';
-                else if (normStatus === 'inProgress') displayStatus = 'In Progress';
-                else if (normStatus === 'canceled') displayStatus = 'Canceled';
-
-                return {
-                  id: s.id,
-                  name: s.name,
-                  status: normStatus,
-                  rawStatus: displayStatus
-                };
-              });
+        if (envRecs.length > 0) {
+          releaseName = b.definition?.name || b.pipeline?.name || 'YAML Pipeline';
+          releaseDefName = 'YAML Environment Deployment';
+          releaseUrl = b._links?.web?.href || `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_build/results?buildId=${encodeURIComponent(b.id)}`;
+          environments = envRecs.map(rec => {
+            if (rec.finishTime && (!latestDeployTimeRaw || new Date(rec.finishTime) > new Date(latestDeployTimeRaw))) {
+              latestDeployTimeRaw = rec.finishTime;
             }
-          }
-        } catch (tErr) {
-          // ignore if no timeline available
-        }
-      }
+            let normStatus = 'notStarted';
+            if (rec.result.includes('succeed') || rec.result.includes('success') || rec.result === 'succeededwithissues') normStatus = 'succeeded';
+            else if (rec.result.includes('fail') || rec.result.includes('abandon')) normStatus = 'failed';
+            else if (rec.result.includes('cancel') || rec.result.includes('skip')) normStatus = 'canceled';
+            else if (!rec.finishTime) normStatus = 'inProgress';
 
-      // Align environment stage statuses with branch target
-      if (environments.length > 0) {
-        const branchEnvType = this.matchBranchToEnvType(branchName);
-        const hasEnvTypeStages = environments.some(e => this.matchStageToEnvType(e.name));
+            let displayStatus = 'Not Started';
+            if (normStatus === 'succeeded') displayStatus = 'Succeeded';
+            else if (normStatus === 'failed') displayStatus = 'Failed';
+            else if (normStatus === 'inProgress') displayStatus = 'In Progress';
+            else if (normStatus === 'canceled') displayStatus = 'Canceled';
 
-        if (branchEnvType && hasEnvTypeStages) {
-          environments = environments.map(env => {
-            const stageEnvType = this.matchStageToEnvType(env.name);
-            if (stageEnvType) {
-              if (stageEnvType === branchEnvType) {
-                // Matching stage for this branch
-                if (buildResult === 'succeeded' || buildResult === 'partiallySucceeded') {
-                  return { ...env, status: 'succeeded', rawStatus: 'Succeeded' };
-                } else if (buildResult === 'inProgress') {
-                  return { ...env, status: 'inProgress', rawStatus: 'In Progress' };
-                } else {
-                  return { ...env, status: 'notStarted', rawStatus: 'Not Started' };
-                }
-              } else {
-                // Non-matching stages for this branch should be normal / not deployed
-                return { ...env, status: 'notStarted', rawStatus: 'Not Started' };
-              }
-            }
-            return env;
+            return {
+              id: rec.envId,
+              name: rec.envName,
+              status: normStatus,
+              rawStatus: displayStatus
+            };
           });
+        } else {
+          const stages = timelineRecords.filter(r => r.type === 'Stage');
+          const deployStages = stages.filter(s => {
+            const sName = (s.name || '').toLowerCase();
+            return sName.includes('deploy') || sName.includes('release') || sName.includes('prod') || sName.includes('staging') || sName.includes('uat') || sName.includes('qa');
+          });
+          if (deployStages.length > 0) {
+            releaseName = b.definition?.name || b.pipeline?.name || 'Pipeline';
+            releaseDefName = 'YAML Multi-Stage Deployment';
+            releaseUrl = b._links?.web?.href || `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_build/results?buildId=${encodeURIComponent(b.id)}`;
+
+            environments = deployStages.map(s => {
+              if (s.finishTime && (!latestDeployTimeRaw || new Date(s.finishTime) > new Date(latestDeployTimeRaw))) {
+                latestDeployTimeRaw = s.finishTime;
+              }
+              let normStatus = 'notStarted';
+              const sResult = (s.result || '').toLowerCase();
+              const sState = (s.state || '').toLowerCase();
+              if (sResult.includes('succeed') || sResult.includes('success') || sResult === 'succeededwithissues') normStatus = 'succeeded';
+              else if (sResult.includes('fail') || sResult.includes('reject')) normStatus = 'failed';
+              else if (sResult.includes('cancel') || sResult.includes('skip')) normStatus = 'canceled';
+              else if (sState === 'inprogress' || sResult.includes('inprog') || sResult.includes('running')) normStatus = 'inProgress';
+
+              let displayStatus = 'Not Started';
+              if (normStatus === 'succeeded') displayStatus = 'Succeeded';
+              else if (normStatus === 'failed') displayStatus = 'Failed';
+              else if (normStatus === 'inProgress') displayStatus = 'In Progress';
+              else if (normStatus === 'canceled') displayStatus = 'Canceled';
+
+              return {
+                id: s.id,
+                name: s.name,
+                status: normStatus,
+                rawStatus: displayStatus
+              };
+            });
+          }
+        }
+        b._cachedTimeline = timelineRecords;
+
+        if (environments.length > 0) {
+          const allStages = timelineRecords.filter(r => r.type === 'Stage');
+          const isDeployStageName = (name) => {
+            const s = (name || '').toLowerCase();
+            return s.includes('deploy') || s.includes('release') || s.includes('prod') || s.includes('staging') || s.includes('uat') || s.includes('qa');
+          };
+          const nonDeployStageFinishes = allStages
+            .filter(s => !isDeployStageName(s.name) && s.finishTime)
+            .map(s => new Date(s.finishTime))
+            .filter(d => !isNaN(d.getTime()))
+            .sort((a, b) => b - a);
+
+          if (nonDeployStageFinishes.length > 0 && latestDeployTimeRaw && nonDeployStageFinishes[0] <= new Date(latestDeployTimeRaw)) {
+            effectiveBuildFinishRaw = nonDeployStageFinishes[0].toISOString();
+          } else if (b.finishTime && latestDeployTimeRaw && new Date(latestDeployTimeRaw) < new Date(b.finishTime)) {
+            // Single-stage YAML run: environment record finishes just before post-job run completion
+            latestDeployTimeRaw = b.finishTime;
+          }
         }
       }
 
-      // Determine Overall Unified CI/CD Status
-      let overallCicdState = 'deployed';
-      let overallStatusLabel = 'Deployment Completed';
+      // Determine Overall Unified CI/CD Status strictly from authentic build & deployment telemetry
+      let overallCicdState = 'build_only';
+      let overallStatusLabel = 'Build Succeeded (No Deployment)';
 
       if (buildResult === 'failed') {
         overallCicdState = 'build_failed';
@@ -541,12 +532,14 @@ window.PipelineModule = {
         cicdCounts.in_progress++;
       } else if (buildResult === 'canceled') {
         overallCicdState = 'canceled';
-        overallStatusLabel = 'Canceled';
+        overallStatusLabel = 'Build Canceled';
+        cicdCounts.canceled++;
       } else if (buildResult === 'succeeded' || buildResult === 'partiallySucceeded') {
         if (environments.length > 0) {
           const succeededEnvs = environments.filter(e => e.status === 'succeeded');
           const failedEnvs = environments.filter(e => e.status === 'failed');
           const inProgressEnvs = environments.filter(e => e.status === 'inProgress');
+          const canceledEnvs = environments.filter(e => e.status === 'canceled');
 
           if (failedEnvs.length > 0) {
             overallCicdState = 'deploy_failed';
@@ -556,41 +549,48 @@ window.PipelineModule = {
             overallCicdState = 'in_progress';
             overallStatusLabel = `Deploying (${inProgressEnvs[0].name})...`;
             cicdCounts.in_progress++;
-          } else {
-            // For every completed work: Deployment Completed in Green
+          } else if (succeededEnvs.length > 0) {
             overallCicdState = 'deployed';
-            overallStatusLabel = 'Deployment Completed';
+            overallStatusLabel = succeededEnvs.length === environments.length
+              ? 'Deployment Completed'
+              : `Deployed (${succeededEnvs.length}/${environments.length} Envs)`;
             cicdCounts.deployed++;
+          } else if (canceledEnvs.length === environments.length) {
+            overallCicdState = 'deploy_canceled';
+            overallStatusLabel = 'Deployment Canceled';
+            cicdCounts.canceled++;
+          } else {
+            overallCicdState = 'deploy_pending';
+            overallStatusLabel = 'Awaiting Deployment';
+            cicdCounts.deploy_pending++;
           }
         } else {
-          overallCicdState = 'deployed';
-          overallStatusLabel = 'Deployment Completed';
-          cicdCounts.deployed++;
+          overallCicdState = 'build_only';
+          overallStatusLabel = 'Build Succeeded (No Deployment)';
+          cicdCounts.build_only++;
         }
       }
 
-      const buildFinishTime = b.finishTime ? new Date(b.finishTime).toLocaleString() : (b.startTime ? 'Building since ' + new Date(b.startTime).toLocaleTimeString() : 'Pending Queue');
-      
-      let deployFinishTime = '-';
-      if (linkedRelease) {
+      const buildFinishTime = effectiveBuildFinishRaw ? new Date(effectiveBuildFinishRaw).toLocaleString() : (b.startTime ? 'Building since ' + new Date(b.startTime).toLocaleTimeString() : 'Pending Queue');
+
+      let deployFinishTime = '—';
+      if (environments.length > 0) {
         if (latestDeployTimeRaw && (overallCicdState === 'deployed' || overallCicdState === 'deploy_failed')) {
           deployFinishTime = new Date(latestDeployTimeRaw).toLocaleString();
         } else if (overallCicdState === 'in_progress') {
           deployFinishTime = 'Deploying...';
-        } else if (overallCicdState === 'deployed') {
-          deployFinishTime = b.finishTime ? new Date(b.finishTime).toLocaleString() : '-';
+        } else if (overallCicdState === 'deploy_pending') {
+          deployFinishTime = 'Pending';
+        } else if (overallCicdState === 'deploy_canceled') {
+          deployFinishTime = 'Canceled';
         }
-      } else if (overallCicdState === 'deployed') {
-        deployFinishTime = b.finishTime ? new Date(b.finishTime).toLocaleString() : '-';
-      } else if (overallCicdState === 'in_progress') {
-        deployFinishTime = 'In Progress...';
       }
 
       const durationFormatted = this.formatDuration(b.startTime, b.finishTime);
       const durationSec = b.startTime && b.finishTime ? Math.max(0, Math.floor((new Date(b.finishTime) - new Date(b.startTime)) / 1000)) : 0;
       const pipelineType = (b.definition?.type === 1 || b.process?.type === 1) ? 'Designer' : 'YAML';
-      const repoName = b.repository?.name || 'â€”';
-      const pipelineId = b.definition?.id || b.pipeline?.id || 'â€”';
+      const repoName = b.repository?.name || '—';
+      const pipelineId = b.definition?.id || b.pipeline?.id || '—';
 
       return {
         id: b.id || idx,
@@ -614,7 +614,7 @@ window.PipelineModule = {
         buildFinishTime: buildFinishTime,
         deployFinishTime: deployFinishTime,
         sourceVersion: b.sourceVersion ? b.sourceVersion.substring(0, 8) : 'HEAD',
-        url: b._links?.web?.href || `https://dev.azure.com/${org}/${encodeURIComponent(project)}/_build/results?buildId=${b.id}`,
+        url: b._links?.web?.href || `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(project)}/_build/results?buildId=${encodeURIComponent(b.id)}`,
         rawObject: b,
         // Release Data
         hasRelease: environments.length > 0,
@@ -647,28 +647,28 @@ window.PipelineModule = {
     this.initEvents();
     this.syncProjectDropdowns(project);
 
-    // Compute metrics for 6 dynamic summary cards
+    // Compute accurate metrics for 6 dynamic summary cards (distinguishing builds vs deployments)
     const totalRuns = processedRuns.length;
     const successfulRuns = processedRuns.filter(r => r.buildResult === 'succeeded' || r.buildResult === 'partiallySucceeded').length;
-    const failedRuns = processedRuns.filter(r => r.buildResult === 'failed' || r.overallCicdState === 'build_failed' || r.overallCicdState === 'deploy_failed').length;
-    const runningRuns = processedRuns.filter(r => r.buildResult === 'inProgress' || r.overallCicdState === 'in_progress').length;
-    const cancelledRuns = processedRuns.filter(r => r.buildResult === 'canceled' || r.overallCicdState === 'canceled').length;
+    const failedRuns = processedRuns.filter(r => r.buildResult === 'failed').length;
     const queuedRuns = processedRuns.filter(r => (r.rawObject?.status || '').toLowerCase() === 'notstarted').length;
+    const runningRuns = processedRuns.filter(r => (r.buildResult === 'inProgress' || r.overallCicdState === 'in_progress') && (r.rawObject?.status || '').toLowerCase() !== 'notstarted').length;
+    const cancelledRuns = processedRuns.filter(r => r.buildResult === 'canceled' || r.overallCicdState === 'canceled').length;
 
     const evaluated = successfulRuns + failedRuns;
-    const successRate = evaluated > 0 ? Math.round((successfulRuns / evaluated) * 100) : (totalRuns > 0 ? 100 : 0);
+    const successRate = evaluated > 0 ? Math.round((successfulRuns / evaluated) * 100) : null;
 
     const completedWithDuration = processedRuns.filter(r => r.durationSec > 0);
     const avgSec = completedWithDuration.length > 0
       ? Math.round(completedWithDuration.reduce((acc, r) => acc + r.durationSec, 0) / completedWithDuration.length)
       : 0;
-    const avgDurationStr = avgSec > 0 ? `${Math.floor(avgSec / 60)}m ${avgSec % 60}s` : 'â€”';
+    const avgDurationStr = avgSec > 0 ? `${Math.floor(avgSec / 60)}m ${avgSec % 60}s` : '—';
 
     // Update 6 Dynamic Summary Cards
     const elPipeTotal = document.getElementById('pipeValTotal');
     if (elPipeTotal) elPipeTotal.textContent = totalRuns;
     const elPipeRate = document.getElementById('pipeChipSuccessRate');
-    if (elPipeRate) elPipeRate.textContent = `${successRate}% Pass Rate`;
+    if (elPipeRate) elPipeRate.textContent = successRate !== null ? `${successRate}% Build Pass` : 'Insufficient Data';
 
     const elPipeSuccess = document.getElementById('pipeValSuccessful');
     if (elPipeSuccess) elPipeSuccess.textContent = successfulRuns;
@@ -714,13 +714,15 @@ window.PipelineModule = {
 
     this.render(false);
 
-    // 6. Render Chart with Unified CI/CD Breakdown
-    const chartLabels = ['Deployment Completed', 'In Progress', 'Deploy Failed', 'Build Failed'];
+    // 6. Render Chart with Unified CI/CD Breakdown (distinguishing Build-Only from Deployed)
+    const chartLabels = ['Deployed', 'Build Only', 'In Progress', 'Deploy Failed', 'Build Failed', 'Canceled'];
     const chartVals = [
       cicdCounts.deployed,
+      cicdCounts.build_only,
       cicdCounts.in_progress,
       cicdCounts.deploy_failed,
-      cicdCounts.build_failed
+      cicdCounts.build_failed,
+      cicdCounts.canceled
     ];
 
     window.HubApp.renderChart(chartLabels, chartVals, 'CI/CD Build & Deployment Delivery Matrix');
@@ -752,7 +754,7 @@ window.PipelineModule = {
         </span>
       `;
     }
-    return `<span class="badge badge-canceled">${result}</span>`;
+    return `<span class="badge badge-canceled">${this.escapeHtml(result)}</span>`;
   },
 
   getReleasePills(run) {
@@ -774,29 +776,48 @@ window.PipelineModule = {
         icon = '&#9203;';
       } else if (env.status === 'canceled') {
         badgeClass = 'badge-canceled';
-        icon = '-';
+        icon = 'Canceled';
       } else {
         badgeClass = 'badge-canceled';
-        icon = '-';
+        icon = 'Pending';
       }
 
-      return `<span class="badge ${badgeClass}" style="font-size:10.5px; padding:2px 7px; margin-right:3px; margin-bottom:3px; display:inline-flex; align-items:center;" title="${env.name}: ${env.rawStatus}">${env.name}: ${icon}</span>`;
+      const safeEnvName = this.escapeHtml(env.name);
+      const safeRawStatus = this.escapeHtml(env.rawStatus);
+      return `<span class="badge ${badgeClass}" style="font-size:10.5px; padding:2px 7px; margin-right:3px; margin-bottom:3px; display:inline-flex; align-items:center;" title="${safeEnvName}: ${safeRawStatus}">${safeEnvName}: ${icon}</span>`;
     }).join('');
 
     return `
       <div>
-        <strong style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:3px;">${run.releaseName || 'Release'}</strong>
+        <strong style="font-size:12px; font-weight:700; color:var(--text-main); display:block; margin-bottom:3px;">${this.escapeHtml(run.releaseName || 'Release')}</strong>
         <div style="display:flex; flex-wrap:wrap; gap:2px; align-items:center;">${envPills}</div>
       </div>
     `;
   },
 
   getCicdBadge(state, label) {
-    if (state === 'deployed' || state === 'deploy_pending') {
+    const safeLabel = label ? this.escapeHtml(label) : '';
+    if (state === 'deployed') {
       return `
         <span class="badge badge-succeeded" style="font-weight:700;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-          ${label || 'Deployment Completed'}
+          ${safeLabel || 'Deployment Completed'}
+        </span>
+      `;
+    }
+    if (state === 'build_only') {
+      return `
+        <span class="badge badge-blue" style="font-weight:700;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
+          ${safeLabel || 'Build Succeeded (No Deployment)'}
+        </span>
+      `;
+    }
+    if (state === 'deploy_pending') {
+      return `
+        <span class="badge badge-warning" style="font-weight:700;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+          ${safeLabel || 'Awaiting Deployment'}
         </span>
       `;
     }
@@ -804,7 +825,7 @@ window.PipelineModule = {
       return `
         <span class="badge badge-failed" style="font-weight:700;">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
-          ${label || 'Deploy Failed'}
+          ${safeLabel || 'Deploy Failed'}
         </span>
       `;
     }
@@ -822,14 +843,21 @@ window.PipelineModule = {
           <svg class="spinner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
             <path d="M21 12a9 9 0 1 1-6.219-8.56"></path>
           </svg>
-          ${label || 'Building / Deploying...'}
+          ${safeLabel || 'Building / Deploying...'}
+        </span>
+      `;
+    }
+    if (state === 'canceled' || state === 'deploy_canceled') {
+      return `
+        <span class="badge badge-canceled" style="font-weight:700;">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>
+          ${safeLabel || 'Canceled'}
         </span>
       `;
     }
     return `
-      <span class="badge badge-succeeded" style="font-weight:700;">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
-        ${label || 'Deployment Completed'}
+      <span class="badge badge-canceled" style="font-weight:700;">
+        ${safeLabel || this.escapeHtml(state || 'Unknown')}
       </span>
     `;
   },
@@ -900,10 +928,12 @@ window.PipelineModule = {
   },
 
   getTriggeredByHtml(r) {
-    const authorName = r.author || 'Automated Service';
-    const authorEmail = r.authorEmail && r.authorEmail !== 'service-principal@azure.net' ? r.authorEmail : '';
-    const initials = authorName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ';
-    const isService = authorName.toLowerCase().includes('service') || authorName.toLowerCase().includes('microsoft') || authorName.toLowerCase().includes('build');
+    const rawName = r.author || 'Automated Service';
+    const rawEmail = r.authorEmail && r.authorEmail !== 'service-principal@azure.net' ? r.authorEmail : '';
+    const authorName = this.escapeHtml(rawName);
+    const authorEmail = this.escapeHtml(rawEmail);
+    const initials = this.escapeHtml(rawName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ');
+    const isService = rawName.toLowerCase().includes('service') || rawName.toLowerCase().includes('microsoft') || rawName.toLowerCase().includes('build');
     const avatarBg = isService ? '#0078d4' : '#7c3aed';
 
     return `
@@ -980,17 +1010,18 @@ window.PipelineModule = {
       const tr = document.createElement('tr');
       tr.title = 'Click to open Azure Blade Telemetry for Build & Release details';
       tr.style.cursor = 'pointer';
+      const safeRunUrl = this.escapeHtml(this.sanitizeUrl(r.url, '#'));
       tr.innerHTML = `
         <td>
           <div style="display:flex; flex-direction:column; gap:2px;">
-            <strong style="color:var(--text-main); font-size:12.5px; font-weight:700;">${r.name}</strong>
-            <a href="${r.url}" target="_blank" rel="noopener noreferrer" class="commit-hash-link" style="color:var(--azure-blue); font-size:11.5px; text-decoration:none; width:fit-content;" onclick="event.stopPropagation();">${r.buildNumber}</a>
+            <strong style="color:var(--text-main); font-size:12.5px; font-weight:700;">${this.escapeHtml(r.name)}</strong>
+            <a href="${safeRunUrl}" target="_blank" rel="noopener noreferrer" class="commit-hash-link" style="color:var(--azure-blue); font-size:11.5px; text-decoration:none; width:fit-content;">${this.escapeHtml(r.buildNumber)}</a>
           </div>
         </td>
         <td>
           <div style="display:flex; flex-direction:column; gap:2px;">
-            <div><span class="badge badge-purple" style="font-size:10.5px; padding:2px 8px; border-radius:12px;">${r.branch}</span></div>
-            <span style="font-size:11px; color:var(--text-muted);">${r.trigger}</span>
+            <div><span class="badge badge-purple" style="font-size:10.5px; padding:2px 8px; border-radius:12px;">${this.escapeHtml(r.branch)}</span></div>
+            <span style="font-size:11px; color:var(--text-muted);">${this.escapeHtml(r.trigger)}</span>
           </div>
         </td>
         <td>${triggeredByHtml}</td>
@@ -1001,7 +1032,10 @@ window.PipelineModule = {
         <td style="white-space:nowrap;">${deployTimeHtml}</td>
       `;
 
-      tr.addEventListener('click', () => this.openRunBlade(globalIdx));
+      tr.addEventListener('click', (e) => {
+        if (e.target.closest('a')) return;
+        this.openRunBlade(globalIdx);
+      });
       tbody.appendChild(tr);
     });
 
@@ -1015,14 +1049,220 @@ window.PipelineModule = {
       if (counter) counter.textContent = rem;
     }
   },
+  async fetchGenuineBuildTelemetry(run) {
+    if (!run || !run.id || run._telemetryLoaded) return;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(this.currentOrg) : this.currentOrg;
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || '';
+    if (!cleanOrg || !auth || !this.currentProject) {
+      run._telemetryError = 'Authentication session unavailable.';
+      return;
+    }
+
+    run._telemetryLoading = true;
+    try {
+      const [timelineRes, artifactsRes, logsIndexRes] = await Promise.allSettled([
+        window.HubApp.fetchAdo(cleanOrg, `${encodeURIComponent(this.currentProject)}/_apis/build/builds/${encodeURIComponent(run.id)}/timeline?api-version=7.1-preview.2`, auth),
+        window.HubApp.fetchAdo(cleanOrg, `${encodeURIComponent(this.currentProject)}/_apis/build/builds/${encodeURIComponent(run.id)}/artifacts?api-version=7.1-preview.5`, auth),
+        window.HubApp.fetchAdo(cleanOrg, `${encodeURIComponent(this.currentProject)}/_apis/build/builds/${encodeURIComponent(run.id)}/logs?api-version=7.1-preview.2`, auth)
+      ]);
+
+      run._timelineRecords = timelineRes.status === 'fulfilled' ? (timelineRes.value?.records || []) : [];
+      run._artifacts = artifactsRes.status === 'fulfilled' ? (artifactsRes.value?.value || []) : [];
+      const logEntries = logsIndexRes.status === 'fulfilled' ? (logsIndexRes.value?.value || []) : [];
+      run._logEntries = logEntries;
+
+      if (logEntries.length > 0) {
+        // Fetch up to 2 most informative logs (prefer failed task logs or final log entries)
+        const failedIds = new Set(
+          run._timelineRecords
+            .filter(r => (r.result || '').toLowerCase() === 'failed' && r.log?.id)
+            .map(r => r.log.id)
+        );
+        const sortedEntries = [...logEntries].sort((a, b) => {
+          const aFail = failedIds.has(a.id) ? 1 : 0;
+          const bFail = failedIds.has(b.id) ? 1 : 0;
+          if (aFail !== bFail) return bFail - aFail;
+          return (b.id || 0) - (a.id || 0);
+        }).slice(0, 2);
+
+        const fetchedLogs = await Promise.all(sortedEntries.map(async (entry) => {
+          try {
+            const logUrl = `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(this.currentProject)}/_apis/build/builds/${encodeURIComponent(run.id)}/logs/${encodeURIComponent(entry.id)}?api-version=7.1-preview.2`;
+            const res = await fetch(logUrl, { headers: { 'Authorization': auth, 'Accept': 'text/plain, application/json' } });
+            if (!res.ok) return { id: entry.id, lines: [`[HTTP ${res.status}] Unable to retrieve log #${entry.id}.`] };
+            const ct = (res.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('application/json')) {
+              const j = await res.json();
+              return { id: entry.id, lines: Array.isArray(j.value) ? j.value : [JSON.stringify(j)] };
+            }
+            const text = await res.text();
+            return { id: entry.id, lines: text.split(/\r?\n/).slice(-120) };
+          } catch (err) {
+            return { id: entry.id, lines: [`[Error retrieving log #${entry.id}: ${err.message}]`] };
+          }
+        }));
+        run._fetchedLogs = fetchedLogs;
+      } else {
+        run._fetchedLogs = [];
+      }
+      run._telemetryLoaded = true;
+    } catch (e) {
+      run._telemetryError = e.message || 'Unable to retrieve build timeline or logs.';
+    } finally {
+      run._telemetryLoading = false;
+    }
+  },
+
+  renderRunStagesHtml(run) {
+    if (run._telemetryLoading && !run._telemetryLoaded) {
+      return `<div class="blade-section"><p class="text-muted" style="font-size:13px;">Loading authentic build timeline &amp; stage records from Azure DevOps...</p></div>`;
+    }
+    const records = run._timelineRecords || run.rawObject?._cachedTimeline || [];
+    const stagesAndJobs = records.filter(r => r.type === 'Stage' || r.type === 'Job' || r.type === 'Phase');
+    const artifacts = run._artifacts || [];
+
+    const normalizeNodeState = (rec) => {
+      const res = (rec.result || '').toLowerCase();
+      const st = (rec.state || '').toLowerCase();
+      if (res === 'succeeded' || res === 'succeededwithissues') return 'succeeded';
+      if (res === 'failed' || res === 'abandoned') return 'failed';
+      if (st === 'inprogress') return 'in-progress';
+      return 'pending';
+    };
+
+    const nodeIcon = (cls) => {
+      if (cls === 'succeeded') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+      if (cls === 'failed') return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>';
+      if (cls === 'in-progress') return '<span class="pulse-dot pulse-blue"></span>';
+      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle></svg>';
+    };
+
+    return `
+      <div class="blade-section">
+        <div class="blade-section-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+          Authentic Build Timeline &amp; Deployment Stages
+        </div>
+        ${stagesAndJobs.length === 0 && !run.hasRelease ? `
+          <p class="text-muted" style="font-size:13px;">No timeline stage/job records were returned by Azure DevOps for this build.</p>
+        ` : `
+          <div class="stage-flow-container" style="flex-wrap:wrap; gap:12px 6px;">
+            ${stagesAndJobs.map((rec, i) => {
+              const cls = normalizeNodeState(rec);
+              const dur = this.formatDuration(rec.startTime, rec.finishTime);
+              const label = rec.result || rec.state || 'Unknown';
+              return `
+                ${i > 0 ? `<div class="stage-flow-connector ${cls === 'succeeded' || cls === 'in-progress' ? 'active' : ''}"></div>` : ''}
+                <div class="stage-node ${cls}">
+                  <div class="stage-node-icon">${nodeIcon(cls)}</div>
+                  <span class="stage-node-name">${this.escapeHtml(rec.name || rec.type)}</span>
+                  <span class="stage-node-time">${this.escapeHtml(label)} (${this.escapeHtml(dur)})</span>
+                </div>
+              `;
+            }).join('')}
+            ${run.hasRelease ? run.environments.map((env, i) => {
+              const cls = env.status === 'succeeded' ? 'succeeded' : (env.status === 'failed' ? 'failed' : (env.status === 'inProgress' ? 'in-progress' : 'pending'));
+              return `
+                ${(stagesAndJobs.length > 0 || i > 0) ? `<div class="stage-flow-connector ${cls === 'succeeded' || cls === 'in-progress' ? 'active' : ''}"></div>` : ''}
+                <div class="stage-node ${cls}">
+                  <div class="stage-node-icon">${nodeIcon(cls)}</div>
+                  <span class="stage-node-name">${this.escapeHtml(env.name)}</span>
+                  <span class="stage-node-time">${this.escapeHtml(env.rawStatus)}</span>
+                </div>
+              `;
+            }).join('') : ''}
+          </div>
+        `}
+      </div>
+
+      <div class="blade-section">
+        <div class="blade-section-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path></svg>
+          Published Artifacts (${artifacts.length}) &amp; Release Gates
+        </div>
+        ${artifacts.length > 0 ? `
+          <div style="margin-bottom:10px; display:flex; flex-wrap:wrap; gap:6px;">
+            ${artifacts.map(a => `<span class="badge badge-blue">${this.escapeHtml(a.name)} (${this.escapeHtml(a.resource?.type || 'Artifact')})</span>`).join('')}
+          </div>
+        ` : `<p class="text-muted" style="font-size:12px; margin-bottom:10px;">No published build artifacts recorded.</p>`}
+        <table style="font-size:12px;">
+          <thead>
+            <tr><th>PHASE</th><th>TARGET SCOPE</th><th>RESULT</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>CI Build</code></td>
+              <td>Build #${this.escapeHtml(run.buildNumber)}</td>
+              <td>${this.getBuildBadge(run.buildResult)}</td>
+            </tr>
+            ${run.hasRelease ? run.environments.map(env => `
+              <tr>
+                <td><code>CD Release Gate</code></td>
+                <td>${this.escapeHtml(run.releaseName)} &gt; ${this.escapeHtml(env.name)}</td>
+                <td><span class="badge ${env.status === 'succeeded' ? 'badge-succeeded' : (env.status === 'failed' ? 'badge-failed' : 'badge-canceled')}">${this.escapeHtml(env.rawStatus)}</span></td>
+              </tr>
+            `).join('') : `
+              <tr>
+                <td><code>CD Release Gate</code></td>
+                <td>No Linked Release / Deployment Stage</td>
+                <td><span class="badge badge-canceled">N/A</span></td>
+              </tr>
+            `}
+          </tbody>
+        </table>
+      </div>
+    `;
+  },
+
+  renderRunLogsHtml(run) {
+    if (run._telemetryLoading && !run._telemetryLoaded) {
+      return `<div class="blade-section"><p class="text-muted" style="font-size:13px;">Retrieving genuine execution logs from Azure DevOps Build Logs API...</p></div>`;
+    }
+    const fetchedLogs = run._fetchedLogs || [];
+    const logEntries = run._logEntries || [];
+    if (run._telemetryError) {
+      return `<div class="blade-section"><p class="text-muted" style="font-size:13px;">Unable to retrieve build logs: ${this.escapeHtml(run._telemetryError)}</p></div>`;
+    }
+    if (fetchedLogs.length === 0) {
+      return `
+        <div class="blade-section">
+          <div class="blade-section-title">Build Execution Logs</div>
+          <p class="text-muted" style="font-size:13px;">
+            No execution logs are available from Azure DevOps for Build #${this.escapeHtml(run.id)} (${logEntries.length} log stream(s) indexed). Ensure Build (Read) permission is granted and logs have not expired.
+          </p>
+        </div>
+      `;
+    }
+
+    const logContent = fetchedLogs.map(fl => {
+      const safeLines = (fl.lines || []).map(line => {
+        const redacted = window.AzdoSecurity ? window.AzdoSecurity.redactText(line) : line;
+        return this.escapeHtml(redacted);
+      }).join('\n');
+      return `<div style="margin-bottom:8px; font-size:11px; color:#94a3b8;">--- Log Stream #${this.escapeHtml(fl.id)} (tail) ---</div>${safeLines}`;
+    }).join('\n\n');
+
+    return `
+      <div class="blade-section">
+        <div class="blade-section-title">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          Genuine Azure DevOps Execution Logs (${logEntries.length} stream(s))
+        </div>
+        <div class="log-console-wrapper">
+          <div class="log-console-header">
+            <span>Agent: ${this.escapeHtml(run.agentPool)}</span>
+            <span>Build: ${this.escapeHtml(run.buildNumber)}</span>
+            ${run.hasRelease ? `<span>Release: ${this.escapeHtml(run.releaseName)}</span>` : ''}
+          </div>
+          <pre class="log-console-content">${logContent}</pre>
+        </div>
+      </div>
+    `;
+  },
+
   openRunBlade(runIdx) {
     const run = this.runs[runIdx];
     if (!run) return;
-
-    const isBuildSuccess = run.buildResult === 'succeeded';
-    const isBuildFailed = run.buildResult === 'failed';
-    const isDeploySuccess = run.overallCicdState === 'deployed';
-    const isDeployFailed = run.overallCicdState === 'deploy_failed';
 
     window.BladeController.openBlade({
       title: `${run.name} #${run.buildNumber}`,
@@ -1046,7 +1286,7 @@ window.PipelineModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">PIPELINE NAME</span>
-                <span class="blade-kv-value">${run.name}</span>
+                <span class="blade-kv-value">${this.escapeHtml(run.name)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">OVERALL CI/CD STATE</span>
@@ -1058,27 +1298,27 @@ window.PipelineModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">TARGET BRANCH</span>
-                <span class="blade-kv-value"><code>${run.branch}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(run.branch)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">TRIGGERED BY</span>
-                <span class="blade-kv-value">${run.author} (${run.authorEmail})</span>
+                <span class="blade-kv-value">${this.escapeHtml(run.author)} ${run.authorEmail ? '(' + this.escapeHtml(run.authorEmail) + ')' : ''}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">AGENT HOST POOL</span>
-                <span class="blade-kv-value">${run.agentPool}</span>
+                <span class="blade-kv-value">${this.escapeHtml(run.agentPool)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">SOURCE COMMIT / SHA</span>
-                <span class="blade-kv-value"><code>${run.sourceVersion}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(run.sourceVersion)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">BUILD FINISH TIME</span>
-                <span class="blade-kv-value">${run.buildFinishTime}</span>
+                <span class="blade-kv-value">${this.escapeHtml(run.buildFinishTime)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">DEPLOYMENT FINISH TIME</span>
-                <span class="blade-kv-value">${run.deployFinishTime}</span>
+                <span class="blade-kv-value">${this.escapeHtml(run.deployFinishTime)}</span>
               </div>
             </div>
           </div>
@@ -1087,27 +1327,26 @@ window.PipelineModule = {
             <div class="blade-section">
               <div class="blade-section-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
-                Linked Release Deployment (${run.releaseName})
+                Linked Release Deployment (${this.escapeHtml(run.releaseName)})
               </div>
               <div class="blade-kv-grid" style="margin-bottom:12px;">
                 <div class="blade-kv-item">
                   <span class="blade-kv-label">RELEASE PIPELINE</span>
-                  <span class="blade-kv-value">${run.releaseDefName}</span>
+                  <span class="blade-kv-value">${this.escapeHtml(run.releaseDefName)}</span>
                 </div>
                 <div class="blade-kv-item">
                   <span class="blade-kv-label">RELEASE INSTANCE</span>
-                  <span class="blade-kv-value"><strong>${run.releaseName}</strong></span>
+                  <span class="blade-kv-value"><strong>${this.escapeHtml(run.releaseName)}</strong></span>
                 </div>
               </div>
-              
               <div style="background:var(--azure-surface-alt); padding:12px; border-radius:var(--radius-md); border:1px solid var(--azure-border);">
                 <span class="blade-kv-label" style="margin-bottom:6px; display:block;">TARGET ENVIRONMENT GATES</span>
                 <div style="display:flex; flex-direction:column; gap:8px;">
                   ${run.environments.map(e => `
                     <div style="display:flex; justify-content:space-between; align-items:center;">
-                      <span style="font-size:13px; font-weight:600; color:var(--text-main);">🌐 ${e.name}</span>
+                      <span style="font-size:13px; font-weight:600; color:var(--text-main);">🌐 ${this.escapeHtml(e.name)}</span>
                       <span class="badge ${e.status === 'succeeded' ? 'badge-succeeded' : (e.status === 'failed' ? 'badge-failed' : (e.status === 'inProgress' ? 'badge-inprogress' : 'badge-canceled'))}">
-                        ${e.rawStatus}
+                        ${this.escapeHtml(e.rawStatus)}
                       </span>
                     </div>
                   `).join('')}
@@ -1118,135 +1357,26 @@ window.PipelineModule = {
             <div class="blade-section">
               <div class="blade-section-title">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect></svg>
-                Infrastructure & Runtime Scope
+                Infrastructure &amp; Runtime Scope
               </div>
               <p style="font-size:12.5px; color:var(--text-secondary); line-height: 1.5;">
-                Standalone CI build provisioned on <strong>${run.agentPool}</strong> with automated artifact publish drop.
+                Standalone CI build provisioned on <strong>${this.escapeHtml(run.agentPool)}</strong> (no downstream release/deployment stage linked).
               </p>
             </div>
           `}
         `,
-
-        stages: () => {
-          return `
-            <div class="blade-section">
-              <div class="blade-section-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                End-to-End Build & Release Topology
-              </div>
-              
-              <div class="stage-flow-container" style="flex-wrap:wrap; gap:12px 6px;">
-                <!-- Stage 1: Checkout -->
-                <div class="stage-node succeeded">
-                  <div class="stage-node-icon">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                  </div>
-                  <span class="stage-node-name">Checkout</span>
-                  <span class="stage-node-time">0m 14s</span>
-                </div>
-                <div class="stage-flow-connector active"></div>
-
-                <!-- Stage 2: Build & Test -->
-                <div class="stage-node ${isBuildFailed ? 'failed' : (run.buildResult === 'inProgress' ? 'in-progress' : 'succeeded')}">
-                  <div class="stage-node-icon">
-                    ${isBuildFailed ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' : (run.buildResult === 'inProgress' ? '<span class="pulse-dot pulse-blue"></span>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>')}
-                  </div>
-                  <span class="stage-node-name">Build & Test</span>
-                  <span class="stage-node-time">${isBuildFailed ? 'Failed' : 'Compiled'}</span>
-                </div>
-                <div class="stage-flow-connector ${isBuildSuccess ? 'active' : ''}"></div>
-
-                <!-- Stage 3: Artifact Drop -->
-                <div class="stage-node ${isBuildSuccess ? 'succeeded' : 'pending'}">
-                  <div class="stage-node-icon">
-                    ${isBuildSuccess ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle></svg>'}
-                  </div>
-                  <span class="stage-node-name">Publish Drop</span>
-                  <span class="stage-node-time">${isBuildSuccess ? 'Published' : 'Skipped'}</span>
-                </div>
-
-                ${run.hasRelease ? run.environments.map(env => `
-                  <div class="stage-flow-connector ${env.status === 'succeeded' || env.status === 'inProgress' ? 'active' : ''}"></div>
-                  <div class="stage-node ${env.status === 'succeeded' ? 'succeeded' : (env.status === 'failed' ? 'failed' : (env.status === 'inProgress' ? 'in-progress' : 'pending'))}">
-                    <div class="stage-node-icon">
-                      ${env.status === 'succeeded' ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>' : (env.status === 'failed' ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>' : '<circle cx="12" cy="12" r="10"></circle>')}
-                    </div>
-                    <span class="stage-node-name">${env.name}</span>
-                    <span class="stage-node-time">${env.rawStatus}</span>
-                  </div>
-                `).join('') : ''}
-              </div>
-            </div>
-
-            <div class="blade-section">
-              <div class="blade-section-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path></svg>
-                Execution Step Breakdown
-              </div>
-              <table style="font-size:12px;">
-                <thead>
-                  <tr>
-                    <th>PHASE</th>
-                    <th>TARGET SCOPE</th>
-                    <th>RESULT</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><code>CI Build Step</code></td>
-                    <td>Build Compilation & Unit Tests</td>
-                    <td>${this.getBuildBadge(run.buildResult)}</td>
-                  </tr>
-                  <tr>
-                    <td><code>Artifact Drop</code></td>
-                    <td>Drop Staging (${run.buildNumber})</td>
-                    <td><span class="badge ${isBuildSuccess ? 'badge-succeeded' : 'badge-failed'}">${isBuildSuccess ? 'Published' : 'Failed'}</span></td>
-                  </tr>
-                  ${run.hasRelease ? run.environments.map(env => `
-                    <tr>
-                      <td><code>CD Release Gate</code></td>
-                      <td>${run.releaseName} &gt; ${env.name}</td>
-                      <td><span class="badge ${env.status === 'succeeded' ? 'badge-succeeded' : (env.status === 'failed' ? 'badge-failed' : 'badge-canceled')}">${env.rawStatus}</span></td>
-                    </tr>
-                  `).join('') : `
-                    <tr>
-                      <td><code>CD Release Gate</code></td>
-                      <td>No Linked Release Pipeline</td>
-                      <td><span class="badge badge-canceled">N/A</span></td>
-                    </tr>
-                  `}
-                </tbody>
-              </table>
-            </div>
-          `;
-        },
-
-        logs: () => `
-          <div class="blade-section">
-            <div class="blade-section-title">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-              Build & Release Diagnostic Log Stream
-            </div>
-            <div class="log-console-wrapper">
-              <div class="log-console-header">
-                <span>Agent: ${run.agentPool}</span>
-                <span>Build: ${run.buildNumber}</span>
-                ${run.hasRelease ? `<span>Release: ${run.releaseName}</span>` : ''}
-              </div>
-              <pre class="log-console-content">
-<span class="log-line-time">[${run.startTime}]</span> <span class="log-line-info">##[section]Starting: Initialize Build Run #${run.id}</span>
-<span class="log-line-time">[${run.startTime}]</span> Synchronizing commit ${run.sourceVersion} on branch refs/heads/${run.branch}...
-<span class="log-line-time">[${run.startTime}]</span> <span class="log-line-success">##[section]Build compilation completed (${run.buildResult}).</span>
-${run.hasRelease ? `
-<span class="log-line-time">[${run.finishTime}]</span> <span class="log-line-info">##[section]Triggering Release Pipeline: ${run.releaseDefName} (${run.releaseName})</span>
-${run.environments.map(e => `<span class="log-line-time">[${run.finishTime}]</span> Deployment Target: '${e.name}' => Status: ${e.rawStatus}`).join('\n')}
-` : `<span class="log-line-time">[${run.finishTime}]</span> No downstream release pipeline triggered.`}
-<span class="log-line-time">[${run.finishTime}]</span> <span class="log-line-info">##[section]CI/CD Execution Assessment: ${run.overallStatusLabel}</span>
-              </pre>
-            </div>
-          </div>
-        `
+        stages: () => this.renderRunStagesHtml(run),
+        logs: () => this.renderRunLogsHtml(run)
       }
     });
+
+    if (!run._telemetryLoaded && !run._telemetryLoading) {
+      this.fetchGenuineBuildTelemetry(run).then(() => {
+        const activeTab = window.BladeController?.activeTab;
+        if (activeTab === 'stages' || activeTab === 'logs') {
+          window.BladeController.switchTab(activeTab);
+        }
+      });
+    }
   }
 };

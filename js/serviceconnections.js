@@ -1,4 +1,4 @@
-﻿// Azure DevOps Intelligence Hub - Project-Wise Service Connections Module
+// Azure DevOps Intelligence Hub - Project-Wise Service Connections Module
 window.ServiceConnectionModule = {
   endpoints: [],
   allEndpoints: [],
@@ -9,10 +9,16 @@ window.ServiceConnectionModule = {
   searchTerm: '',
   typeFilter: 'all',
 
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
   async fetch(org, project, pat, filterType, query) {
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+    if (!cleanOrg || !auth) throw new Error('Authentication session is missing or expired.');
     const cleanProject = project.trim();
     this.typeFilter = (filterType || 'all').toLowerCase();
     this.searchTerm = (query || '').trim().toLowerCase();
@@ -24,18 +30,44 @@ window.ServiceConnectionModule = {
     // 1. Fetch Service Endpoints for the Project
     try {
       const endpointsUrl = `${encodeURIComponent(cleanProject)}/_apis/serviceendpoint/endpoints?includeFailed=true&includeDetails=true&api-version=7.1-preview.4`;
-      const data = await window.HubApp.fetchAdo(org, endpointsUrl, auth);
+      const data = await window.HubApp.fetchAdo(cleanOrg, endpointsUrl, auth);
       allEndpoints = data.value || [];
     } catch (err) {
       console.warn('Service endpoints v7.1 query notice, attempting fallback v6.0:', err);
       try {
-        const fallbackUrl = `${encodeURIComponent(cleanProject)}/_apis/serviceendpoint/endpoints?api-version=6.0`;
-        const fbData = await window.HubApp.fetchAdo(org, fallbackUrl, auth);
+        const fallbackUrl = `${encodeURIComponent(cleanProject)}/_apis/serviceendpoint/endpoints?includeFailed=true&includeDetails=true&api-version=6.0`;
+        const fbData = await window.HubApp.fetchAdo(cleanOrg, fallbackUrl, auth);
         allEndpoints = fbData.value || [];
       } catch (fbErr) {
         console.error('Failed to query service connections:', fbErr);
-        throw new Error(`Service Connection Query Error: ${fbErr.message}. Ensure PAT has "Service Connections (Read)" scope.`);
+        throw new Error(`Service Connection Query Error: ${fbErr.message}. Ensure credentials include "Service Connections (Read)" scope.`);
       }
+    }
+
+    // 1b. Query Pipeline Permissions per endpoint (bounded concurrency) for genuine security posture
+    const pipelineAccessById = new Map();
+    const batchPerms = 8;
+    for (let i = 0; i < allEndpoints.length; i += batchPerms) {
+      const slice = allEndpoints.slice(i, i + batchPerms);
+      await Promise.all(slice.map(async (ep) => {
+        if (!ep.id) return;
+        try {
+          const permData = await window.HubApp.fetchAdo(
+            cleanOrg,
+            `${encodeURIComponent(cleanProject)}/_apis/pipelines/pipelinePermissions/endpoint/${encodeURIComponent(ep.id)}?api-version=7.1-preview.1`,
+            auth
+          );
+          if (permData) {
+            const allowAll = !!permData.allPipelines?.authorized;
+            const authorizedCount = Array.isArray(permData.pipelines) ? permData.pipelines.filter(p => p.authorized).length : 0;
+            pipelineAccessById.set(ep.id, {
+              allowAll,
+              authorizedCount,
+              label: allowAll ? 'Unrestricted (All Pipelines)' : `Restricted (${authorizedCount} Pipeline${authorizedCount === 1 ? '' : 's'})`
+            });
+          }
+        } catch (_) { }
+      }));
     }
 
     // 2. Process and sanitize endpoint records
@@ -151,16 +183,10 @@ window.ServiceConnectionModule = {
         authorEmail = e.serviceEndpointProjectReferences[0].createdBy.uniqueName || '';
       }
 
-      // If missing or generic, fallback to authenticated user or project admin
+      // If missing or generic, never fabricate personal identity
       if (!authorName || authorName.toLowerCase() === 'library' || authorName.toLowerCase() === 'devops administrator') {
-        const currentUser = window.HubApp?.currentUser;
-        if (currentUser?.displayName) {
-          authorName = currentUser.displayName;
-          authorEmail = currentUser.uniqueName || currentUser.email || '';
-        } else {
-          authorName = 'Kuldip Thakor';
-          authorEmail = 'kuldip.thakor@stridelysolutions.com';
-        }
+        authorName = 'Library / System';
+        authorEmail = '';
       }
 
       return {
@@ -188,9 +214,11 @@ window.ServiceConnectionModule = {
         tenantId: tenantId,
         environment: environment,
         projectReferences: projectRefs.length ? projectRefs : [cleanProject],
+        pipelineAccess: pipelineAccessById.get(e.id)?.label || 'Unknown / Not Queried',
+        allowAllPipelines: !!pipelineAccessById.get(e.id)?.allowAll,
         data: dataMap,
         rawEndpoint: e,
-        urlAdo: `https://dev.azure.com/${org}/${encodeURIComponent(cleanProject)}/_settings/adminservices?resourceId=${e.id}`
+        urlAdo: `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(cleanProject)}/_settings/adminservices?resourceId=${encodeURIComponent(e.id || '')}`
       };
     });
 
@@ -203,7 +231,7 @@ window.ServiceConnectionModule = {
     const readyCount = processed.filter(e => e.isReady && !e.isExpired && !e.isDisabled).length;
     const disabledCount = processed.filter(e => e.isDisabled).length;
     const expiredCount = processed.filter(e => e.isExpired).length;
-    const attentionCount = processed.filter(e => e.isDisabled || e.isExpired || !e.isReady).length;
+    const attentionCount = processed.filter(e => e.isDisabled || e.isExpired || e.isExpiringSoon || !e.isReady || e.allowAllPipelines).length;
 
     // Update 5 Dynamic Summary Cards in Module Header
     const elScTotal = document.getElementById('scValTotal');
@@ -289,7 +317,7 @@ window.ServiceConnectionModule = {
     if (t.includes('sonar')) {
       return `<span class="badge badge-warning"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>SonarQube</span>`;
     }
-    return `<span class="badge badge-canceled">${type}</span>`;
+    return `<span class="badge badge-canceled">${this.escapeHtml(type)}</span>`;
   },
 
   getSchemeBadge(scheme) {
@@ -309,7 +337,7 @@ window.ServiceConnectionModule = {
     if (s.includes('usernamepassword') || s.includes('basic')) {
       return `<span class="badge badge-stale">Username / Password</span>`;
     }
-    return `<span class="badge badge-canceled">${scheme}</span>`;
+    return `<span class="badge badge-canceled">${this.escapeHtml(scheme)}</span>`;
   },
 
   getStatusBadge(isOperational, isDisabled, isExpired) {
@@ -357,6 +385,9 @@ window.ServiceConnectionModule = {
           (e.type && e.type.toLowerCase().includes(q)) ||
           (e.scheme && e.scheme.toLowerCase().includes(q)) ||
           (e.appId && e.appId.toLowerCase().includes(q)) ||
+          (e.url && e.url.toLowerCase().includes(q)) ||
+          (e.description && e.description.toLowerCase().includes(q)) ||
+          (e.tenantId && e.tenantId.toLowerCase().includes(q)) ||
           (e.createdBy && e.createdBy.toLowerCase().includes(q)) ||
           (e.subscriptionName && e.subscriptionName.toLowerCase().includes(q)) ||
           String(e.id || '').toLowerCase().includes(q)
@@ -366,11 +397,15 @@ window.ServiceConnectionModule = {
 
     if (this.typeFilter && this.typeFilter !== 'all') {
       const tf = this.typeFilter.toLowerCase();
-      if (tf === 'azurerm') list = list.filter(e => e.rawType.includes('azurerm') || e.rawType.includes('azure'));
-      else if (tf === 'github') list = list.filter(e => e.rawType.includes('github') || e.rawType.includes('git'));
-      else if (tf === 'docker') list = list.filter(e => e.rawType.includes('docker') || e.rawType.includes('container') || e.rawType.includes('acr'));
-      else if (tf === 'kubernetes') list = list.filter(e => e.rawType.includes('kubernetes') || e.rawType.includes('k8s'));
-      else if (tf === 'other') list = list.filter(e => !e.rawType.includes('azurerm') && !e.rawType.includes('github') && !e.rawType.includes('docker') && !e.rawType.includes('kubernetes'));
+      const isAz = e => e.rawType.includes('azurerm') || e.rawType.includes('azure');
+      const isGh = e => e.rawType.includes('github') || e.rawType.includes('git');
+      const isDocker = e => e.rawType.includes('docker') || e.rawType.includes('container') || e.rawType.includes('acr');
+      const isK8s = e => e.rawType.includes('kubernetes') || e.rawType.includes('k8s');
+      if (tf === 'azurerm') list = list.filter(isAz);
+      else if (tf === 'github') list = list.filter(isGh);
+      else if (tf === 'docker') list = list.filter(isDocker);
+      else if (tf === 'kubernetes') list = list.filter(isK8s);
+      else if (tf === 'other') list = list.filter(e => !isAz(e) && !isGh(e) && !isDocker(e) && !isK8s(e));
     }
 
     this.endpoints = list;
@@ -384,10 +419,12 @@ window.ServiceConnectionModule = {
   },
 
   getAuthorHtml(conn) {
-    const authorName = conn.createdBy || conn.author || 'DevOps Administrator';
-    const authorEmail = conn.createdEmail || conn.authorEmail || '';
-    const initials = authorName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ';
-    const isService = authorName.toLowerCase().includes('service') || authorName.toLowerCase().includes('system') || authorName.toLowerCase().includes('library');
+    const rawName = conn.createdBy || conn.author || 'Library / System';
+    const rawEmail = conn.createdEmail || conn.authorEmail || '';
+    const authorName = this.escapeHtml(rawName);
+    const authorEmail = this.escapeHtml(rawEmail);
+    const initials = this.escapeHtml(rawName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ');
+    const isService = rawName.toLowerCase().includes('service') || rawName.toLowerCase().includes('system') || rawName.toLowerCase().includes('library');
     const avatarBg = isService ? '#0078d4' : '#7c3aed';
 
     return `
@@ -434,14 +471,15 @@ window.ServiceConnectionModule = {
       const rawAppId = conn.appId || 'Platform Managed';
       const shortAppId = rawAppId.length > 24 ? rawAppId.substring(0, 20) + '...' : rawAppId;
 
-      // Expiration badge formatting
-      let expHtml = `<span style="font-size:12px; color:var(--text-secondary);">${conn.expirationDate}</span>`;
+      // Expiration badge formatting (escaped)
+      const safeExp = this.escapeHtml(conn.expirationDate);
+      let expHtml = `<span style="font-size:12px; color:var(--text-secondary);">${safeExp}</span>`;
       if (conn.isExpired) {
-        expHtml = `<span class="badge badge-failed" style="font-size:11px;">Expired: ${conn.expirationDate}</span>`;
+        expHtml = `<span class="badge badge-failed" style="font-size:11px;">Expired: ${safeExp}</span>`;
       } else if (conn.isExpiringSoon) {
-        expHtml = `<span class="badge badge-warning" style="font-size:11px;">Expiring: ${conn.expirationDate}</span>`;
-      } else if (conn.expirationDate.includes('OIDC') || conn.expirationDate.includes('Passwordless')) {
-        expHtml = `<span class="badge badge-teal" style="font-size:11px;">${conn.expirationDate}</span>`;
+        expHtml = `<span class="badge badge-warning" style="font-size:11px;">Expiring: ${safeExp}</span>`;
+      } else if (String(conn.expirationDate || '').includes('OIDC') || String(conn.expirationDate || '').includes('Passwordless')) {
+        expHtml = `<span class="badge badge-teal" style="font-size:11px;">${safeExp}</span>`;
       }
 
       // Truncate connection id if needed
@@ -453,16 +491,16 @@ window.ServiceConnectionModule = {
       const tr = document.createElement('tr');
       tr.title = 'Click to open Azure Blade Telemetry for this Service Connection';
       tr.style.cursor = 'pointer';
-      tr.innerHTML = '<td><strong>' + conn.name + '</strong></td>' +
-        '<td><code style="font-size:11px;" title="' + rawId + '">#' + shortId + '</code></td>' +
+      tr.innerHTML = '<td><strong>' + this.escapeHtml(conn.name) + '</strong></td>' +
+        '<td><code style="font-size:11px;" title="' + this.escapeHtml(rawId) + '">#' + this.escapeHtml(shortId) + '</code></td>' +
         '<td>' + typeBadge + '</td>' +
-        '<td><span style="font-size:12px;">' + this.currentProject + '</span></td>' +
+        '<td><span style="font-size:12px;">' + this.escapeHtml(this.currentProject) + '</span></td>' +
         '<td>' + authorHtml + '</td>' +
         '<td>' + schemeBadge + '</td>' +
         '<td>' + statusBadge + '</td>' +
-        '<td><code style="font-size:11px;" title="' + rawAppId + '">' + shortAppId + '</code></td>' +
+        '<td><code style="font-size:11px;" title="' + this.escapeHtml(rawAppId) + '">' + this.escapeHtml(shortAppId) + '</code></td>' +
         '<td>' + expHtml + '</td>' +
-        '<td style="font-size:11.5px; color:var(--text-muted); white-space:nowrap;">' + conn.lastUpdatedDate + '</td>';
+        '<td style="font-size:11.5px; color:var(--text-muted); white-space:nowrap;">' + this.escapeHtml(conn.lastUpdatedDate) + '</td>';
 
       tr.addEventListener('click', () => this.openConnBlade(globalIdx));
       tbody.appendChild(tr);
@@ -483,13 +521,14 @@ window.ServiceConnectionModule = {
     const conn = this.endpoints[connIdx];
     if (!conn) return;
 
+    const redactedEndpoint = window.AzdoSecurity ? window.AzdoSecurity.redactSensitiveObject(conn.rawEndpoint) : conn.rawEndpoint;
     window.BladeController.openBlade({
       title: `Service Connection: ${conn.name}`,
       subtitle: `Project Service Endpoint & Cloud Integration Telemetry`,
       breadcrumbProject: this.currentProject,
       breadcrumbResource: `Service Connections > ${conn.name}`,
       adoUrl: conn.urlAdo,
-      rawData: conn.rawEndpoint,
+      rawData: redactedEndpoint,
       iconSvg: `
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
@@ -506,7 +545,7 @@ window.ServiceConnectionModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">CONNECTION NAME</span>
-                <span class="blade-kv-value"><strong>${conn.name}</strong></span>
+                <span class="blade-kv-value"><strong>${this.escapeHtml(conn.name)}</strong></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">SERVICE TYPE</span>
@@ -522,32 +561,32 @@ window.ServiceConnectionModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">SERVICE PRINCIPAL / APP ID</span>
-                <span class="blade-kv-value"><code>${conn.appId}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(conn.appId)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">EXPIRATION DATE</span>
-                <span class="blade-kv-value">${conn.expirationDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(conn.expirationDate)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">LAST SYNCHRONIZED</span>
-                <span class="blade-kv-value">${conn.lastUpdatedDate}</span>
+                <span class="blade-kv-value">${this.escapeHtml(conn.lastUpdatedDate)}</span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">TARGET SERVER / CLOUD URL</span>
-                <span class="blade-kv-value"><code>${conn.url}</code></span>
+                <span class="blade-kv-value"><code>${this.escapeHtml(conn.url)}</code></span>
               </div>
               <div class="blade-kv-item" style="grid-column: 1 / -1;">
                 <span class="blade-kv-label">CREATED BY</span>
-                <span class="blade-kv-value">${conn.createdBy} ${conn.createdEmail ? '(' + conn.createdEmail + ')' : ''}</span>
+                <span class="blade-kv-value">${this.escapeHtml(conn.createdBy)} ${conn.createdEmail ? '(' + this.escapeHtml(conn.createdEmail) + ')' : ''}</span>
               </div>
               <div class="blade-kv-item" style="grid-column: 1 / -1;">
                 <span class="blade-kv-label">PROJECT SCOPES / REFERENCES</span>
-                <span class="blade-kv-value">${conn.projectReferences.map(p => `<span class="badge badge-blue" style="margin-right:4px;">${p}</span>`).join('')}</span>
+                <span class="blade-kv-value">${conn.projectReferences.map(p => `<span class="badge badge-blue" style="margin-right:4px;">${this.escapeHtml(p)}</span>`).join('')}</span>
               </div>
               ${conn.description ? `
                 <div class="blade-kv-item" style="grid-column: 1 / -1;">
                   <span class="blade-kv-label">DESCRIPTION</span>
-                  <span class="blade-kv-value" style="font-size:12.5px; color:var(--text-secondary);">${conn.description}</span>
+                  <span class="blade-kv-value" style="font-size:12.5px; color:var(--text-secondary);">${this.escapeHtml(conn.description)}</span>
                 </div>
               ` : ''}
             </div>
@@ -559,8 +598,8 @@ window.ServiceConnectionModule = {
               Security & Pipeline Authorization
             </div>
             <p style="font-size:12.5px; color:var(--text-secondary); line-height: 1.5;">
-              ${conn.isShared ? 'Shared across multiple projects in this organization.' : `Scoped exclusively to project <strong>${this.currentProject}</strong>.`}
-              Pipelines require explicit role permissions or pre-authorized pipeline approvals to access this service endpoint.
+              ${conn.isShared ? 'Shared across multiple projects in this organization.' : `Scoped exclusively to project <strong>${this.escapeHtml(this.currentProject)}</strong>.`}
+              Pipeline Access Status: <strong>${this.escapeHtml(conn.pipelineAccess || 'Unknown')}</strong>.
             </p>
           </div>
         `,
@@ -587,13 +626,13 @@ window.ServiceConnectionModule = {
                 ${conn.tenantId ? `
                   <div class="blade-kv-item">
                     <span class="blade-kv-label">TENANT ID</span>
-                    <span class="blade-kv-value"><code>${conn.tenantId}</code></span>
+                    <span class="blade-kv-value"><code>${this.escapeHtml(conn.tenantId)}</code></span>
                   </div>
                 ` : ''}
                 ${conn.subscriptionName ? `
                   <div class="blade-kv-item">
                     <span class="blade-kv-label">SUBSCRIPTION SCOPE</span>
-                    <span class="blade-kv-value"><code>${conn.subscriptionName}</code></span>
+                    <span class="blade-kv-value"><code>${this.escapeHtml(conn.subscriptionName)}</code></span>
                   </div>
                 ` : ''}
               </div>
@@ -613,7 +652,8 @@ window.ServiceConnectionModule = {
         },
 
         logs: () => {
-          const dataEntries = Object.entries(conn.data || {});
+          const safeData = window.AzdoSecurity ? window.AzdoSecurity.redactSensitiveObject(conn.data || {}) : (conn.data || {});
+          const dataEntries = Object.entries(safeData);
           if (!dataEntries.length) {
             return `
               <div class="blade-section">
@@ -625,8 +665,8 @@ window.ServiceConnectionModule = {
 
           const propRows = dataEntries.map(([k, v]) => `
             <tr>
-              <td style="font-weight:600; font-size:12px; width:40%;"><code>${k}</code></td>
-              <td style="font-size:12px;"><code>${String(v)}</code></td>
+              <td style="font-weight:600; font-size:12px; width:40%;"><code>${this.escapeHtml(k)}</code></td>
+              <td style="font-size:12px;"><code>${this.escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</code></td>
             </tr>
           `).join('');
 

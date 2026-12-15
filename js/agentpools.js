@@ -15,36 +15,15 @@ window.AgentPoolModule = {
   initEvents() {
     if (this.eventsBound) return;
     this.eventsBound = true;
-
-    document.getElementById('agentPoolSearchInput')?.addEventListener('input', (e) => {
-      this.searchTerm = (e.target.value || '').trim().toLowerCase();
-      this.filterAndRender();
-    });
-
-    document.getElementById('agentPoolProjectSelect')?.addEventListener('change', (e) => {
-      const topSelect = document.getElementById('projectSelect');
-      if (topSelect && topSelect.value !== e.target.value) {
-        topSelect.value = e.target.value;
-        window.HubApp.handleProjectSelect();
-      }
-    });
-
-    document.getElementById('btnRefreshAgentPools')?.addEventListener('click', () => {
-      this.refreshCurrent();
-    });
-
-    document.getElementById('btnMoreAgentPools')?.addEventListener('click', () => {
-      this.render(true);
-    });
   },
 
   refreshCurrent() {
     const org = window.HubApp.getOrg();
     const project = document.getElementById('projectSelect')?.value || '';
-    const pat = window.HubApp.getPat();
     const type = document.getElementById('agentPoolTypeSelect')?.value || 'all';
-    if (org && project && pat) {
-      this.fetch(org, project, pat, type);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || '';
+    if (org && project && auth) {
+      this.fetch(org, project, '', type);
     }
   },
 
@@ -98,17 +77,24 @@ window.AgentPoolModule = {
     return this.latestAgentVersion;
   },
 
+  escapeHtml(str) {
+    return window.AzdoSecurity ? window.AzdoSecurity.escapeHtml(str) : String(str ?? '');
+  },
+
   async fetch(org, project, pat, filterType) {
-    this.currentOrg = org;
+    const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
+    this.currentOrg = cleanOrg;
     this.currentProject = project;
-    const auth = 'Basic ' + btoa(':' + pat);
+    const auth = (window.AzdoSecurity && window.AzdoSecurity.getAuthHeader()) || (pat && pat !== '[SESSION]' ? ('Basic ' + btoa(':' + pat)) : '');
+    if (!cleanOrg || !auth) throw new Error('Authentication session is missing or expired.');
     const cleanProject = project.trim();
     const typeFilter = (filterType || 'all').toLowerCase();
+    this.typeFilter = typeFilter;
 
     window.HubApp.setStatus(`Scanning agent queues and pools for project "${cleanProject}"...`, 'info');
 
     // Discover latest available agent version across organization
-    await this.discoverLatestAgentVersion(org, auth);
+    await this.discoverLatestAgentVersion(cleanOrg, auth);
 
     let allQueues = [];
 
@@ -148,48 +134,38 @@ window.AgentPoolModule = {
     // 3. For each queue/pool, fetch detailed agent telemetry (parallel batch)
     const detailedPools = await Promise.all(allQueues.map(async (q) => {
       const poolId = q.pool?.id || q.id;
-      const isHosted = !!(q.pool?.isHosted || (q.name || '').toLowerCase().includes('azure pipelines') || (q.name || '').toLowerCase().includes('hosted'));
+      const qNameLower = (q.name || '').trim().toLowerCase();
+      // Only treat as Microsoft-Hosted when pool.isHosted is true or pool name is explicitly Azure Pipelines / Hosted*
+      const isHosted = !!(q.pool?.isHosted === true || qNameLower === 'azure pipelines' || qNameLower.startsWith('hosted'));
       let agents = [];
       let jobRequests = [];
 
       if (poolId && !isHosted) {
         try {
-          const agentsUrl = `_apis/distributedtask/pools/${poolId}/agents?includeCapabilities=true&includeAssignedRequest=true&includeLastCompletedRequest=true&api-version=7.1-preview.1`;
-          const agentData = await window.HubApp.fetchAdo(org, agentsUrl, auth);
+          const agentsUrl = `_apis/distributedtask/pools/${encodeURIComponent(poolId)}/agents?includeCapabilities=true&includeAssignedRequest=true&includeLastCompletedRequest=true&api-version=7.1-preview.1`;
+          const agentData = await window.HubApp.fetchAdo(cleanOrg, agentsUrl, auth);
           agents = agentData.value || [];
-
-          // Dynamically check highest agent version observed
-          agents.forEach(a => {
-            const v = a.version || a.systemCapabilities?.['Agent.Version'];
-            if (v && this.compareVersions(v, this.latestAgentVersion) > 0) {
-              this.latestAgentVersion = v;
-            }
-          });
         } catch (agErr) {
           console.warn(`Could not fetch agents for pool ${poolId}:`, agErr);
         }
 
         try {
-          const jobsUrl = `_apis/distributedtask/pools/${poolId}/jobrequests?top=5&api-version=7.1-preview.1`;
-          const jobData = await window.HubApp.fetchAdo(org, jobsUrl, auth);
+          const jobsUrl = `_apis/distributedtask/pools/${encodeURIComponent(poolId)}/jobrequests?top=5&api-version=7.1-preview.1`;
+          const jobData = await window.HubApp.fetchAdo(cleanOrg, jobsUrl, auth);
           jobRequests = jobData.value || [];
         } catch (jErr) {
           console.warn(`Could not fetch job requests for pool ${poolId}:`, jErr);
         }
       }
 
-      const onlineCount = agents.filter(a => (a.status || '').toLowerCase() === 'online').length;
-      const offlineCount = agents.filter(a => (a.status || '').toLowerCase() !== 'online').length;
-      const totalAgents = isHosted ? (q.pool?.size || 1) : agents.length;
+      const onlineCount = agents.filter(a => (a.status || '').toLowerCase() === 'online' && a.enabled !== false).length;
+      const offlineCount = agents.filter(a => (a.status || '').toLowerCase() !== 'online' || a.enabled === false).length;
+      const totalAgents = isHosted ? (q.pool?.size || 0) : agents.length;
 
-      // Extract and analyze agent software versions
+      // Extract agent software versions (update comparison computed after Promise.all to avoid race condition)
       const agentVersions = agents.map(a => a.version || a.systemCapabilities?.['Agent.Version']).filter(Boolean);
       agentVersions.sort((a, b) => this.compareVersions(b, a));
       const recentVersion = agentVersions.length > 0 ? agentVersions[0] : null;
-      const hasUpdateAvailable = !isHosted && agents.some(a => {
-        const v = a.version || a.systemCapabilities?.['Agent.Version'];
-        return v && this.compareVersions(v, this.latestAgentVersion) < 0;
-      });
 
       let status = 'Healthy';
       if (isHosted) {
@@ -226,14 +202,8 @@ window.AgentPoolModule = {
         authorName = q.owner;
         authorEmail = q.owner.includes('@') ? q.owner : '';
       } else {
-        const currentUser = window.HubApp?.currentUser;
-        if (currentUser?.displayName) {
-          authorName = currentUser.displayName;
-          authorEmail = currentUser.uniqueName || currentUser.email || '';
-        } else {
-          authorName = 'Kuldip Thakor';
-          authorEmail = 'kuldip.thakor@stridelysolutions.com';
-        }
+        authorName = 'Azure System';
+        authorEmail = '';
       }
 
       return {
@@ -251,14 +221,34 @@ window.AgentPoolModule = {
         status: status,
         rawQueue: q,
         recentVersion: isHosted ? 'Cloud Managed' : recentVersion,
-        hasUpdateAvailable: hasUpdateAvailable,
+        hasUpdateAvailable: false,
         createdBy: authorName,
         createdEmail: authorEmail,
         author: authorName,
         authorEmail: authorEmail,
-        url: `https://dev.azure.com/${org}/${encodeURIComponent(cleanProject)}/_settings/agentqueues?queueId=${q.id}`
+        url: `https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${encodeURIComponent(cleanProject)}/_settings/agentqueues?queueId=${encodeURIComponent(q.id)}`
       };
     }));
+
+    // Deterministic version check after all pools resolve
+    detailedPools.forEach(p => {
+      if (!p.isHosted) {
+        (p.agents || []).forEach(a => {
+          const v = a.version || a.systemCapabilities?.['Agent.Version'];
+          if (v && this.compareVersions(v, this.latestAgentVersion) > 0) {
+            this.latestAgentVersion = v;
+          }
+        });
+      }
+    });
+    detailedPools.forEach(p => {
+      if (!p.isHosted) {
+        p.hasUpdateAvailable = (p.agents || []).some(a => {
+          const v = a.version || a.systemCapabilities?.['Agent.Version'];
+          return v && this.compareVersions(v, this.latestAgentVersion) < 0;
+        });
+      }
+    });
 
     // 4. Apply filter if specified
     let filtered = detailedPools;
@@ -304,7 +294,7 @@ window.AgentPoolModule = {
             if (ag.systemCapabilities['DotNetFramework']) caps.push('.NET');
             if (ag.systemCapabilities['node.js']) caps.push('NodeJS');
           }
-          const capsStr = caps.length > 0 ? caps.join(' â€¢ ') : 'Standard System Capabilities';
+          const capsStr = caps.length > 0 ? caps.join(' • ') : 'Standard System Capabilities';
           const lastCompleted = ag.lastCompletedRequest?.finishTime || ag.lastCompletedRequest?.queueTime;
           const lastUpdStr = lastCompleted ? new Date(lastCompleted).toLocaleString() : 'Recent';
 
@@ -327,15 +317,14 @@ window.AgentPoolModule = {
     });
     this.allAgents = allAgentsList;
 
-    // Aggregate Summary Card Numbers
+    // Aggregate Summary Card Numbers accurately from self-hosted agents
     const totalPools = detailedPools.length;
     const hostedPools = detailedPools.filter(p => p.isHosted).length;
-    const selfHostedPools = detailedPools.filter(p => !p.isHosted).length;
 
     const selfHostedAgents = allAgentsList.filter(a => !a.isHosted);
-    const totalAgentsCount = selfHostedAgents.length > 0 ? selfHostedAgents.length : (hostedPools > 0 ? hostedPools : 0);
-    const onlineAgentsCount = selfHostedAgents.filter(a => a.status === 'Online').length + (hostedPools > 0 ? 1 : 0);
-    const offlineAgentsCount = selfHostedAgents.filter(a => a.status !== 'Online').length;
+    const totalAgentsCount = selfHostedAgents.length;
+    const onlineAgentsCount = selfHostedAgents.filter(a => a.status === 'Online' && a.enabled).length;
+    const offlineAgentsCount = selfHostedAgents.filter(a => a.status !== 'Online' || !a.enabled).length;
     const busyAgentsCount = selfHostedAgents.filter(a => a.isBusy).length;
     const idleAgentsCount = Math.max(0, onlineAgentsCount - busyAgentsCount);
 
@@ -467,13 +456,14 @@ window.AgentPoolModule = {
       return `<span style="font-size:12px; font-style:italic; color:var(--text-muted);">No agents configured</span>`;
     }
 
-    const recent = pool.recentVersion || 'unknown';
+    const recent = this.escapeHtml(pool.recentVersion || 'unknown');
+    const safeLatest = this.escapeHtml(this.latestAgentVersion);
     if (pool.hasUpdateAvailable) {
       return `
         <div style="display:flex; flex-direction:column; gap:2px;">
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
             <span style="color:var(--azure-blue); font-size:12px; font-weight:600;">v${recent}</span>
-            <span class="badge badge-warning" style="font-size:10.5px; padding:1px 7px; font-weight:600; border-radius:10px;" title="Latest available version: v${this.latestAgentVersion}">
+            <span class="badge badge-warning" style="font-size:10.5px; padding:1px 7px; font-weight:600; border-radius:10px;" title="Latest available version: v${safeLatest}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:10px; height:10px; margin-right:3px; vertical-align:-1px;"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
               Update Available
             </span>
@@ -500,10 +490,12 @@ window.AgentPoolModule = {
   },
 
   getAuthorHtml(pool) {
-    const authorName = pool.author || pool.createdBy || 'DevOps Administrator';
-    const authorEmail = pool.authorEmail || pool.createdEmail || '';
-    const initials = authorName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ';
-    const isService = pool.isHosted || authorName.toLowerCase().includes('microsoft') || authorName.toLowerCase().includes('cloud') || authorName.toLowerCase().includes('azure');
+    const rawName = pool.author || pool.createdBy || 'Azure System';
+    const rawEmail = pool.authorEmail || pool.createdEmail || '';
+    const authorName = this.escapeHtml(rawName);
+    const authorEmail = this.escapeHtml(rawEmail);
+    const initials = this.escapeHtml(rawName.split(' ').map(p => p[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'AZ');
+    const isService = pool.isHosted || rawName.toLowerCase().includes('microsoft') || rawName.toLowerCase().includes('cloud') || rawName.toLowerCase().includes('azure');
     const avatarBg = isService ? '#0078d4' : '#7c3aed';
 
     return `
@@ -521,7 +513,10 @@ window.AgentPoolModule = {
     `;
   },
 
-  filterAndRender() {
+  filterAndRender(term) {
+    if (term !== undefined) {
+      this.searchTerm = String(term || '').trim().toLowerCase();
+    }
     let list = this.allDetailedPools;
 
     if (this.searchTerm) {
@@ -581,14 +576,14 @@ window.AgentPoolModule = {
       tr.title = 'Click to open Azure Blade Telemetry for this Agent Pool';
       tr.style.cursor = 'pointer';
       tr.innerHTML = `
-        <td><strong style="color:var(--text-main); font-size:12.5px; font-weight:700;">${pool.name}</strong></td>
+        <td><strong style="color:var(--text-main); font-size:12.5px; font-weight:700;">${this.escapeHtml(pool.name)}</strong></td>
         <td>${typeBadge}</td>
         <td>${authorHtml}</td>
         <td>${capacityHtml}</td>
         <td>${versionBadge}</td>
         <td>${statusBadge}</td>
         <td>${provisioningBadge}</td>
-        <td><code style="color:var(--azure-blue); font-size:12px; font-weight:600;">#${pool.poolId || pool.id}</code></td>
+        <td><code style="color:var(--azure-blue); font-size:12px; font-weight:600;">#${this.escapeHtml(pool.poolId || pool.id)}</code></td>
       `;
 
       tr.addEventListener('click', () => this.openPoolBlade(globalIdx));
@@ -611,6 +606,11 @@ window.AgentPoolModule = {
     if (!tbody) return;
 
     let agents = this.allAgents;
+    if (this.typeFilter && this.typeFilter !== 'all') {
+      const tf = this.typeFilter.toLowerCase();
+      if (tf === 'hosted') agents = agents.filter(a => a.isHosted);
+      else if (tf === 'selfhosted') agents = agents.filter(a => !a.isHosted);
+    }
     if (this.searchTerm) {
       const q = this.searchTerm;
       agents = agents.filter(a => {
@@ -638,15 +638,16 @@ window.AgentPoolModule = {
         ? '<span class="badge badge-active">Enabled</span>'
         : '<span class="badge badge-canceled">Disabled</span>';
 
+      const safeCaps = this.escapeHtml(a.capabilities);
       return '<tr>' +
-        '<td><strong>' + a.name + '</strong></td>' +
-        '<td><code>#' + a.id + '</code></td>' +
-        '<td><span class="badge badge-purple">' + a.pool + '</span></td>' +
+        '<td><strong>' + this.escapeHtml(a.name) + '</strong></td>' +
+        '<td><code>#' + this.escapeHtml(a.id) + '</code></td>' +
+        '<td><span class="badge badge-purple">' + this.escapeHtml(a.pool) + '</span></td>' +
         '<td>' + statusBadge + '</td>' +
         '<td>' + enabledBadge + '</td>' +
-        '<td><span style="font-weight:600; color:var(--text-main); font-size:12px;">' + a.currentJob + '</span></td>' +
-        '<td style="font-size:11px; max-width:240px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="' + a.capabilities + '">' + a.capabilities + '</td>' +
-        '<td style="font-size:11.5px; color:var(--text-muted);">' + a.lastUpdated + '</td>' +
+        '<td><span style="font-weight:600; color:var(--text-main); font-size:12px;">' + this.escapeHtml(a.currentJob) + '</span></td>' +
+        '<td style="font-size:11px; max-width:240px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="' + safeCaps + '">' + safeCaps + '</td>' +
+        '<td style="font-size:11.5px; color:var(--text-muted);">' + this.escapeHtml(a.lastUpdated) + '</td>' +
         '</tr>';
     }).join('');
   },
@@ -679,7 +680,7 @@ window.AgentPoolModule = {
             <div class="blade-kv-grid">
               <div class="blade-kv-item">
                 <span class="blade-kv-label">POOL NAME</span>
-                <span class="blade-kv-value"><strong>${pool.name}</strong></span>
+                <span class="blade-kv-value"><strong>${this.escapeHtml(pool.name)}</strong></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">POOL TYPE</span>
@@ -695,7 +696,7 @@ window.AgentPoolModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">LATEST AGENT RELEASE</span>
-                <span class="blade-kv-value"><code>v${this.latestAgentVersion}</code></span>
+                <span class="blade-kv-value"><code>v${this.escapeHtml(this.latestAgentVersion)}</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">HEALTH / STATUS</span>
@@ -703,7 +704,7 @@ window.AgentPoolModule = {
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">QUEUE ID / POOL ID</span>
-                <span class="blade-kv-value"><code>Queue #${pool.id} (Pool #${pool.poolId})</code></span>
+                <span class="blade-kv-value"><code>Queue #${this.escapeHtml(pool.id)} (Pool #${this.escapeHtml(pool.poolId)})</code></span>
               </div>
               <div class="blade-kv-item">
                 <span class="blade-kv-label">TOTAL AGENT CAPACITY</span>
@@ -722,7 +723,7 @@ window.AgentPoolModule = {
               Project Scoping & Permissions
             </div>
             <p style="font-size:12.5px; color:var(--text-secondary); line-height: 1.5;">
-              This agent queue provides dedicated build and deployment execution resources for project <strong>${this.currentProject}</strong>.
+              This agent queue provides dedicated build and deployment execution resources for project <strong>${this.escapeHtml(this.currentProject)}</strong>.
               ${pool.isHosted ? 'Standard Azure Hosted VM images are patched and updated weekly by Microsoft.' : 'Self-hosted agents run on your own compute infrastructure.'}
             </p>
           </div>
@@ -737,7 +738,7 @@ window.AgentPoolModule = {
                   Microsoft-Hosted Agent Fleet
                 </div>
                 <div class="p-3" style="background:var(--azure-surface-alt); border-radius:var(--radius-md); border:1px solid var(--azure-border);">
-                  <p style="font-size:13px; color:var(--text-main); font-weight:600; margin-bottom:4px;">Γÿü∩╕Å Dynamic Azure Hosted Cloud Instances</p>
+                  <p style="font-size:13px; color:var(--text-main); font-weight:600; margin-bottom:4px;">☁️ Dynamic Azure Hosted Cloud Instances</p>
                   <p style="font-size:12px; color:var(--text-muted); line-height:1.4;">
                     Includes Ubuntu Latest (22.04/24.04), Windows Server 2022 / 2025, and macOS 13/14 hosted runners with preinstalled SDKs (Docker, .NET, Node.js, Python, Java, Go, Rust, PowerShell).
                   </p>
@@ -765,15 +766,17 @@ window.AgentPoolModule = {
               : `<span class="badge badge-canceled">Disabled</span>`;
 
             const currentJob = ag.assignedRequest
-              ? `<span class="badge badge-inprogress">Running Job #${ag.assignedRequest.jobId || ''} (${ag.assignedRequest.planType || 'Build'})</span>`
+              ? `<span class="badge badge-inprogress">Running Job #${this.escapeHtml(ag.assignedRequest.jobId || '')} (${this.escapeHtml(ag.assignedRequest.planType || 'Build')})</span>`
               : `<span class="badge badge-canceled">Idle</span>`;
 
             const agVersion = ag.version || ag.systemCapabilities?.['Agent.Version'] || 'unknown';
+            const safeAgVersion = this.escapeHtml(agVersion);
+            const safeLatestVer = this.escapeHtml(this.latestAgentVersion);
             const hasUpdate = agVersion !== 'unknown' && this.compareVersions(agVersion, this.latestAgentVersion) < 0;
             const versionBadge = hasUpdate
-              ? `<span class="badge badge-warning" style="font-size:11px; padding:2px 8px; font-weight:600; margin-left:6px;" title="Latest available version: v${this.latestAgentVersion}">
+              ? `<span class="badge badge-warning" style="font-size:11px; padding:2px 8px; font-weight:600; margin-left:6px;" title="Latest available version: v${safeLatestVer}">
                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:10px; height:10px; margin-right:3px; vertical-align:-1px;"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-                   Update Available (Latest: v${this.latestAgentVersion})
+                   Update Available (Latest: v${safeLatestVer})
                  </span>`
               : `<span class="badge badge-succeeded" style="font-size:11px; padding:2px 8px; font-weight:600; margin-left:6px;">
                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:10px; height:10px; margin-right:2px; vertical-align:-1px;"><polyline points="20 6 9 17 4 12"/></svg>
@@ -784,8 +787,8 @@ window.AgentPoolModule = {
               <div class="data-card" style="margin-bottom:12px; padding:12px 14px; background:var(--azure-surface-alt); border:1px solid var(--azure-border);">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
                   <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                    <strong style="font-size:13.5px; color:var(--text-main);">${ag.name}</strong>
-                    <code>v${agVersion}</code>
+                    <strong style="font-size:13.5px; color:var(--text-main);">${this.escapeHtml(ag.name)}</strong>
+                    <code>v${safeAgVersion}</code>
                     ${versionBadge}
                   </div>
                   <div style="display:flex; gap:6px;">
@@ -796,7 +799,7 @@ window.AgentPoolModule = {
                 <div class="blade-kv-grid" style="grid-template-columns: repeat(2, 1fr); gap:6px 12px; margin-top:8px;">
                   <div class="blade-kv-item">
                     <span class="blade-kv-label">OS ENVIRONMENT</span>
-                    <span class="blade-kv-value" style="font-size:12px;">${ag.osDescription || 'Standard OS'}</span>
+                    <span class="blade-kv-value" style="font-size:12px;">${this.escapeHtml(ag.osDescription || 'Standard OS')}</span>
                   </div>
                   <div class="blade-kv-item">
                     <span class="blade-kv-label">CURRENT JOB</span>
@@ -829,14 +832,15 @@ window.AgentPoolModule = {
           }
 
           const capabilitiesHtml = pool.agents.map(ag => {
-            const sysCaps = ag.systemCapabilities || {};
+            const rawCaps = ag.systemCapabilities || {};
+            const sysCaps = window.AzdoSecurity ? window.AzdoSecurity.redactSensitiveObject(rawCaps) : rawCaps;
             const keys = Object.keys(sysCaps).slice(0, 30);
-            const tags = keys.map(k => `<span class="badge badge-blue" style="font-size:11px; margin:2px;">${k}=${sysCaps[k]}</span>`).join(' ');
+            const tags = keys.map(k => `<span class="badge badge-blue" style="font-size:11px; margin:2px;">${this.escapeHtml(k)}=${this.escapeHtml(sysCaps[k])}</span>`).join(' ');
 
             return `
               <div style="margin-bottom:16px;">
                 <div style="font-weight:600; font-size:13px; margin-bottom:6px; color:var(--text-main);">
-                  ≡ƒÆ╗ Agent: ${ag.name} (Capabilities: ${Object.keys(sysCaps).length})
+                  💻 Agent: ${this.escapeHtml(ag.name)} (Capabilities: ${Object.keys(sysCaps).length})
                 </div>
                 <div style="display:flex; flex-wrap:wrap; gap:4px; max-height:220px; overflow-y:auto; padding:8px; background:var(--azure-surface-alt); border-radius:var(--radius-sm); border:1px solid var(--azure-border);">
                   ${tags || '<span class="text-muted" style="font-size:12px;">No capability tags exposed.</span>'}
