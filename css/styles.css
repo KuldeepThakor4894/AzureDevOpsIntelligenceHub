@@ -3700,6 +3700,25 @@ body.theme-dark .az-dash-loading-overlay {
   width: 100%;
 }
 
+.module-padded-container {
+  padding: 16px 20px 28px 20px;
+  box-sizing: border-box;
+}
+
+.module-toolbar-left,
+.module-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.module-header-bar.module-toolbar {
+  justify-content: space-between;
+  padding: 12px 16px;
+}
+
 /* Module Header & Toolbar */
 .module-header-bar {
   display: flex;
@@ -4603,7 +4622,8 @@ html {
     border-radius: 24px;
   }
 
-  .az-dashboard-wrapper {
+  .az-dashboard-wrapper,
+  .module-padded-container {
     padding: 12px 10px 24px;
   }
 

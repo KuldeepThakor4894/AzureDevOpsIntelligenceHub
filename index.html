@@ -3679,25 +3679,25 @@
             <!-- =================================================================
                  VIEW 1b: EXECUTIVE INTELLIGENCE & DORA INSIGHTS
                  ================================================================= -->
-            <section id="view-executive" class="hidden">
-              <div class="module-container" style="position:relative;">
+            <section id="view-executive" class="data-view hidden">
+              <div class="module-container module-padded-container" style="position:relative;">
                 <div id="execLoadingOverlay" class="az-dash-loading-overlay hidden">
                   <div class="az-dash-spinner"></div>
                   <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Computing
                     authentic Executive &amp; DORA telemetry...</div>
                 </div>
 
-                <div class="module-toolbar">
+                <div class="module-header-bar module-toolbar">
                   <div class="module-toolbar-left">
                     <div class="mod-control-group">
-                      <label for="execScopeSelect">Scope:</label>
+                      <label for="execScopeSelect" class="mod-control-label">Scope:</label>
                       <select id="execScopeSelect" class="mod-select">
                         <option value="project" selected>Selected Project</option>
                         <option value="org">Organization-Wide (Authorized Projects)</option>
                       </select>
                     </div>
                     <div class="mod-control-group">
-                      <label for="execDaysSelect">Date Range:</label>
+                      <label for="execDaysSelect" class="mod-control-label">Date Range:</label>
                       <select id="execDaysSelect" class="mod-select">
                         <option value="7">Last 7 Days</option>
                         <option value="14">Last 14 Days</option>
@@ -3707,13 +3707,13 @@
                       </select>
                     </div>
                     <div class="mod-control-group hidden" id="execCustomRangeGroup">
-                      <label for="execDateFrom">From:</label>
+                      <label for="execDateFrom" class="mod-control-label">From:</label>
                       <input type="date" id="execDateFrom" class="mod-input" />
-                      <label for="execDateTo">To:</label>
+                      <label for="execDateTo" class="mod-control-label">To:</label>
                       <input type="date" id="execDateTo" class="mod-input" />
                     </div>
                   </div>
-                  <div class="module-toolbar-right" style="gap:8px; flex-wrap:wrap;">
+                  <div class="module-toolbar-right">
                     <span class="badge badge-canceled" id="execFreshnessBadge">Not Loaded</span>
                     <span class="az-last-updated-text" id="execReportTimestamp">Reported: —</span>
                     <button type="button" id="btnRefreshExecutive" class="btn-portal-primary">Run Executive
@@ -3840,20 +3840,20 @@
             <!-- =================================================================
                  VIEW 1c: DEVSECOPS SECURITY INTELLIGENCE
                  ================================================================= -->
-            <section id="view-devsecops" class="hidden">
-              <div class="module-container" style="position:relative;">
+            <section id="view-devsecops" class="data-view hidden">
+              <div class="module-container module-padded-container" style="position:relative;">
                 <div id="secLoadingOverlay" class="az-dash-loading-overlay hidden">
                   <div class="az-dash-spinner"></div>
                   <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Auditing
                     authorized security integrations, policies &amp; endpoints...</div>
                 </div>
 
-                <div class="module-toolbar">
-                  <div class="module-toolbar-left" style="gap:8px; flex-wrap:wrap;">
+                <div class="module-header-bar module-toolbar">
+                  <div class="module-toolbar-left">
                     <span class="badge badge-blue" id="secAdvSecBadge">AdvSec Status</span>
                     <span class="badge badge-purple" id="secContainerIacBadge">Container &amp; IaC Status</span>
                   </div>
-                  <div class="module-toolbar-right" style="gap:8px; flex-wrap:wrap;">
+                  <div class="module-toolbar-right">
                     <span class="az-last-updated-text" id="secLastUpdatedText">Audited: —</span>
                     <button type="button" id="btnRefreshDevSecOps" class="btn-portal-primary">Run Security
                       Audit</button>
