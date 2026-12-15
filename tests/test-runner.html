@@ -46,6 +46,24 @@
       <canvas id="secSeverityCanvas"></canvas><canvas id="secTrendCanvas"></canvas>
       <table><tbody id="secFindingsTableBody"></tbody></table>
     </div>
+    <div id="view-appservices" class="hidden">
+      <div id="appSvcLoadingOverlay" class="hidden"></div>
+      <span id="appSvcArmStatusBadge"></span>
+      <input id="appSvcArmTokenInput" /><input id="appSvcAiAppIdInput" /><input id="appSvcAiKeyInput" />
+      <button id="btnAppSvcArmConnect"></button><button id="btnAppSvcArmClear" class="hidden"></button>
+      <select id="appSvcProjectFilter"><option value="all">All</option></select>
+      <select id="appSvcEnvFilter"><option value="all">All</option></select>
+      <select id="appSvcTypeFilter"><option value="all">All</option></select>
+      <select id="appSvcTimeRangeSelect"><option value="7d" selected>7d</option></select>
+      <div id="appSvcCustomRangeGroup" class="hidden"><input id="appSvcDateFrom" /><input id="appSvcDateTo" /></div>
+      <input id="appSvcSearchInput" />
+      <span id="appSvcValApis"></span><span id="appSvcValUis"></span><span id="appSvcValDbs"></span>
+      <span id="appSvcValTotal"></span><span id="appSvcValHits"></span><span id="appSvcSubHits"></span>
+      <span id="appSvcLastUpdatedText"></span>
+      <div id="appSvcTrendNotice" class="hidden"></div>
+      <canvas id="appSvcTrendCanvas"></canvas><canvas id="appSvcBreakdownCanvas"></canvas>
+      <div id="appSvcProjectsContainer"></div>
+    </div>
     <div id="screen-step3">
       <select id="projectSelect"><option value="">-- Choose Project --</option></select>
       <div id="statusBar"><span id="statusBarText"></span><button id="btnStatusRetry" class="hidden">Retry</button></div>
@@ -56,6 +74,13 @@
         <div id="widgetCumulativeFlow"></div>
         <div id="widgetOpenPrTable"></div>
         <div id="widgetRecentActivity"></div>
+        <div id="widgetServiceHits">
+          <select id="dashServiceHitsScopeSelect"><option value="project" selected>Project</option><option value="all">All</option></select>
+          <span id="dashServiceHitsTotalBadge"></span>
+          <div id="azDashServiceFlowContainer"></div>
+          <canvas id="azDashServiceHitsCanvas"></canvas>
+          <table><tbody id="azDashServiceHitsTableBody"></tbody></table>
+        </div>
         <div id="azDashTeamPicker" role="button" tabindex="0" aria-expanded="false"></div>
         <div id="azDashProjectMenu" class="hidden"></div>
       </div>
@@ -121,6 +146,24 @@
       <canvas id="secSeverityCanvas"></canvas><canvas id="secTrendCanvas"></canvas>
       <table><tbody id="secFindingsTableBody"></tbody></table>
     </div>
+    <div id="view-appservices" class="hidden">
+      <div id="appSvcLoadingOverlay" class="hidden"></div>
+      <span id="appSvcArmStatusBadge"></span>
+      <input id="appSvcArmTokenInput" /><input id="appSvcAiAppIdInput" /><input id="appSvcAiKeyInput" />
+      <button id="btnAppSvcArmConnect"></button><button id="btnAppSvcArmClear" class="hidden"></button>
+      <select id="appSvcProjectFilter"><option value="all">All</option></select>
+      <select id="appSvcEnvFilter"><option value="all">All</option></select>
+      <select id="appSvcTypeFilter"><option value="all">All</option></select>
+      <select id="appSvcTimeRangeSelect"><option value="7d" selected>7d</option></select>
+      <div id="appSvcCustomRangeGroup" class="hidden"><input id="appSvcDateFrom" /><input id="appSvcDateTo" /></div>
+      <input id="appSvcSearchInput" />
+      <span id="appSvcValApis"></span><span id="appSvcValUis"></span><span id="appSvcValDbs"></span>
+      <span id="appSvcValTotal"></span><span id="appSvcValHits"></span><span id="appSvcSubHits"></span>
+      <span id="appSvcLastUpdatedText"></span>
+      <div id="appSvcTrendNotice" class="hidden"></div>
+      <canvas id="appSvcTrendCanvas"></canvas><canvas id="appSvcBreakdownCanvas"></canvas>
+      <div id="appSvcProjectsContainer"></div>
+    </div>
     <div id="validationModal" class="hidden"><div id="modalMessage"></div><button id="btnModalClose"></button></div>
     <div id="feedbackModal" class="hidden"><textarea id="feedbackComment"></textarea><div id="feedbackStatusMsg" class="hidden"></div><button id="btnFeedbackCancel"></button><button id="btnFeedbackSubmit"></button></div>
     <div id="dashEditModal" class="hidden">
@@ -130,6 +173,7 @@
       <input type="checkbox" class="dash-widget-toggle" value="widgetCumulativeFlow" checked />
       <input type="checkbox" class="dash-widget-toggle" value="widgetOpenPrTable" checked />
       <input type="checkbox" class="dash-widget-toggle" value="widgetRecentActivity" checked />
+      <input type="checkbox" class="dash-widget-toggle" value="widgetServiceHits" checked />
       <button id="btnDashEditReset"></button><button id="btnDashEditCancel"></button><button id="btnDashEditSave"></button>
     </div>
     <div id="bladeBackdrop"></div>
@@ -166,6 +210,7 @@
   <script src="../js/dashboard.js"></script>
   <script src="../js/executive.js"></script>
   <script src="../js/devsecops.js"></script>
+  <script src="../js/appservices.js"></script>
   <script src="../js/ext-sdk-adapter.js"></script>
   <script src="../js/app.js"></script>
 
@@ -217,6 +262,7 @@
   <script src="./phase6.ux.test.js"></script>
   <script src="./phase7.enterprise.test.js"></script>
   <script src="./phase8.marketplace.test.js"></script>
+  <script src="./phase9.appservices.test.js"></script>
   <script>
     window.addEventListener('load', () => {
       setTimeout(() => window.TestRunner.runAll(), 150);

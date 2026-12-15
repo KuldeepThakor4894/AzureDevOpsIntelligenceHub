@@ -35,7 +35,7 @@
     const origCreateObjectURL = URL.createObjectURL;
     const origRevokeObjectURL = URL.revokeObjectURL;
     URL.createObjectURL = () => 'blob:test-feedback';
-    URL.revokeObjectURL = () => {};
+    URL.revokeObjectURL = () => { };
     try {
       const okRes = window.HubApp.submitFeedbackReport();
       t.assertEqual(okRes.submitted, true, 'Valid feedback export returns submitted=true');

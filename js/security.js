@@ -161,6 +161,7 @@
     const activeControllers = new Set();
     const auditLog = [];
     let onExpireCallback = null;
+    let onClearCallback = null;
 
     // Immediately scrub any legacy plaintext PAT entries from persistent browser storage
     function scrubLegacyPersistentSecrets() {
@@ -237,6 +238,9 @@
       scrubLegacyPersistentSecrets();
       recordAudit('session_cleared', `Reason: ${reason}${prevOrg ? ', Org: ' + prevOrg : ''}`, 'info');
       sessionId = '';
+      if (typeof onClearCallback === 'function') {
+        try { onClearCallback(reason); } catch (_) { }
+      }
     }
 
     function setSession(opts = {}) {
@@ -318,6 +322,10 @@
       onExpireCallback = fn;
     }
 
+    function onSessionClear(fn) {
+      onClearCallback = fn;
+    }
+
     function getAuditLog() {
       return auditLog.slice();
     }
@@ -395,6 +403,7 @@
       touch,
       setIdleTimeoutMs,
       onSessionExpire,
+      onSessionClear,
       registerAbortController,
       releaseAbortController,
       abortAllRequests,
@@ -406,6 +415,298 @@
       buildEntraPkceAuthRequest
     };
   }
+
+  // Tracks genuine App launches (visits) and Azure DevOps REST API service hits per project & service without storing secrets.
+  function createServiceHitTracker() {
+    const STORAGE_KEY = 'azdo_app_service_hits_v1';
+    const AZDO_HOST_RE = /^https:\/\/(dev|vsrm\.dev|vssps\.dev|advsec\.dev)\.azure\.com\//i;
+    const listeners = new Set();
+
+    let sessionAppVisits = 0;
+    let sessionApiHits = 0;
+    let sessionCacheHits = 0;
+    let sessionStartedAt = new Date().toISOString();
+    let enterpriseFetchDepth = 0;
+    let activeProjectContext = '';
+    const sessionByProject = {};
+    const sessionByService = {};
+
+    function setActiveProject(project) {
+      activeProjectContext = String(project || '').trim();
+    }
+
+    function classifyServiceFromUrl(urlStr = '') {
+      const lower = String(urlStr || '').toLowerCase();
+      if (lower.includes('vsrm.dev.azure.com') || lower.includes('/_apis/release/')) return 'Release Management';
+      if (lower.includes('advsec.dev.azure.com') || lower.includes('/_apis/alert/')) return 'Advanced Security';
+      if (lower.includes('vssps.dev.azure.com') || lower.includes('/_apis/graph/') || lower.includes('/_apis/securitynamespaces') || lower.includes('/_apis/accesscontrollists')) return 'Security & Identities';
+      if (lower.includes('/_apis/build/') || lower.includes('/_apis/pipelines/')) return 'Pipelines & Builds';
+      if (lower.includes('/_apis/git/') || lower.includes('/_apis/policy/')) return 'Repositories & Git';
+      if (lower.includes('/_apis/wit/') || lower.includes('/_apis/work/')) return 'Boards & Work Items';
+      if (lower.includes('/_apis/distributedtask/')) return 'Agent Pools & Infra';
+      if (lower.includes('/_apis/serviceendpoint/')) return 'Service Connections';
+      return 'Core & Org APIs';
+    }
+
+    function inferProjectFromUrl(urlStr = '', projectHint = '') {
+      const explicit = String(projectHint || '').trim();
+      if (explicit && explicit !== '*') return explicit;
+      try {
+        const u = new URL(urlStr);
+        const segs = u.pathname.split('/').filter(Boolean);
+        // Path shape: /{org}/{project}/_apis/... OR /{org}/_apis/...
+        if (segs.length >= 3 && !segs[1].startsWith('_apis') && segs[2].startsWith('_apis')) {
+          return decodeURIComponent(segs[1]);
+        }
+        if (segs.length >= 4 && !segs[1].startsWith('_apis') && segs[3].startsWith('_apis')) {
+          return decodeURIComponent(segs[1]);
+        }
+      } catch (_) { }
+      return activeProjectContext || 'Organization / Core';
+    }
+
+    function loadPersisted() {
+      try {
+        const raw = global.localStorage?.getItem(STORAGE_KEY);
+        if (!raw) return { appVisits: 0, totalApiHits: 0, lastHitAt: null, byProject: {}, byService: {} };
+        const parsed = JSON.parse(raw);
+        return {
+          appVisits: Math.max(0, Number(parsed.appVisits) || 0),
+          totalApiHits: Math.max(0, Number(parsed.totalApiHits) || 0),
+          lastHitAt: parsed.lastHitAt || null,
+          byProject: (parsed.byProject && typeof parsed.byProject === 'object') ? parsed.byProject : {},
+          byService: (parsed.byService && typeof parsed.byService === 'object') ? parsed.byService : {}
+        };
+      } catch (_) {
+        return { appVisits: 0, totalApiHits: 0, lastHitAt: null, byProject: {}, byService: {} };
+      }
+    }
+
+    function savePersisted(state) {
+      try {
+        global.localStorage?.setItem(STORAGE_KEY, JSON.stringify({
+          appVisits: state.appVisits,
+          totalApiHits: state.totalApiHits,
+          lastHitAt: state.lastHitAt,
+          byProject: state.byProject,
+          byService: state.byService
+        }));
+      } catch (_) { }
+    }
+
+    function ensureProjectBucket(map, projName) {
+      if (!map[projName] || typeof map[projName] !== 'object') {
+        map[projName] = { totalHits: 0, cacheHits: 0, services: {}, lastHitAt: null };
+      }
+      if (!map[projName].services || typeof map[projName].services !== 'object') {
+        map[projName].services = {};
+      }
+      return map[projName];
+    }
+
+    function notify() {
+      const snap = getStats();
+      listeners.forEach(fn => {
+        try { fn(snap); } catch (_) { }
+      });
+    }
+
+    function recordAppVisit() {
+      const persisted = loadPersisted();
+      persisted.appVisits += 1;
+      persisted.lastHitAt = new Date().toISOString();
+      sessionAppVisits += 1;
+      savePersisted(persisted);
+      notify();
+      return getStats();
+    }
+
+    function recordApiHit(url = '', projectHint = '') {
+      const nowIso = new Date().toISOString();
+      const service = classifyServiceFromUrl(url);
+      const project = inferProjectFromUrl(url, projectHint);
+
+      const persisted = loadPersisted();
+      persisted.totalApiHits += 1;
+      persisted.lastHitAt = nowIso;
+      persisted.byService[service] = (Number(persisted.byService[service]) || 0) + 1;
+      const pBucket = ensureProjectBucket(persisted.byProject, project);
+      pBucket.totalHits += 1;
+      pBucket.lastHitAt = nowIso;
+      pBucket.services[service] = (Number(pBucket.services[service]) || 0) + 1;
+
+      sessionApiHits += 1;
+      sessionByService[service] = (sessionByService[service] || 0) + 1;
+      const sBucket = ensureProjectBucket(sessionByProject, project);
+      sBucket.totalHits += 1;
+      sBucket.lastHitAt = nowIso;
+      sBucket.services[service] = (sBucket.services[service] || 0) + 1;
+
+      savePersisted(persisted);
+      notify();
+      return getStats();
+    }
+
+    function recordCacheHit(url = '', projectHint = '') {
+      const service = classifyServiceFromUrl(url);
+      const project = inferProjectFromUrl(url, projectHint);
+      sessionCacheHits += 1;
+      const sBucket = ensureProjectBucket(sessionByProject, project);
+      sBucket.cacheHits += 1;
+
+      const persisted = loadPersisted();
+      const pBucket = ensureProjectBucket(persisted.byProject, project);
+      pBucket.cacheHits += 1;
+      if (!pBucket.services[service]) pBucket.services[service] = 0;
+      savePersisted(persisted);
+
+      notify();
+      return getStats();
+    }
+
+    function enterEnterpriseFetch() { enterpriseFetchDepth++; }
+    function leaveEnterpriseFetch() { enterpriseFetchDepth = Math.max(0, enterpriseFetchDepth - 1); }
+
+    function installFetchObserver() {
+      if (typeof global.fetch !== 'function' || global.fetch.__azdoHitObserved) return;
+      const nativeOrPrevFetch = global.fetch.bind(global);
+      const observedFetch = function (input, init) {
+        const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+        if (enterpriseFetchDepth === 0 && AZDO_HOST_RE.test(urlStr)) {
+          recordApiHit(urlStr);
+        }
+        return nativeOrPrevFetch(input, init);
+      };
+      observedFetch.__azdoHitObserved = true;
+      global.fetch = observedFetch;
+    }
+
+    function getProjectBreakdown(projectName = '') {
+      const persisted = loadPersisted();
+      const target = String(projectName || '').trim();
+      const useAll = !target || target === '__ALL__';
+
+      let totalHits = 0;
+      let cacheHits = 0;
+      let sessionHits = 0;
+      let lastHitAt = persisted.lastHitAt;
+      const svcMap = {};
+      const sessSvcMap = {};
+
+      if (useAll) {
+        Object.keys(persisted.byProject).forEach(pKey => {
+          const pb = persisted.byProject[pKey];
+          totalHits += Number(pb.totalHits) || 0;
+          cacheHits += Number(pb.cacheHits) || 0;
+          Object.entries(pb.services || {}).forEach(([s, c]) => {
+            svcMap[s] = (svcMap[s] || 0) + (Number(c) || 0);
+          });
+        });
+        Object.keys(sessionByProject).forEach(pKey => {
+          const sb = sessionByProject[pKey];
+          sessionHits += Number(sb.totalHits) || 0;
+          Object.entries(sb.services || {}).forEach(([s, c]) => {
+            sessSvcMap[s] = (sessSvcMap[s] || 0) + (Number(c) || 0);
+          });
+        });
+      } else {
+        const pb = persisted.byProject[target] || { totalHits: 0, cacheHits: 0, services: {}, lastHitAt: null };
+        const sb = sessionByProject[target] || { totalHits: 0, cacheHits: 0, services: {}, lastHitAt: null };
+        totalHits = Number(pb.totalHits) || 0;
+        cacheHits = Number(pb.cacheHits) || 0;
+        sessionHits = Number(sb.totalHits) || 0;
+        lastHitAt = pb.lastHitAt || sb.lastHitAt || null;
+        Object.entries(pb.services || {}).forEach(([s, c]) => { svcMap[s] = Number(c) || 0; });
+        Object.entries(sb.services || {}).forEach(([s, c]) => { sessSvcMap[s] = Number(c) || 0; });
+      }
+
+      const services = Object.keys(svcMap)
+        .map(name => ({
+          name,
+          hits: svcMap[name] || 0,
+          sessionHits: sessSvcMap[name] || 0,
+          sharePct: totalHits > 0 ? Math.round(((svcMap[name] || 0) / totalHits) * 1000) / 10 : 0
+        }))
+        .sort((a, b) => b.hits - a.hits || a.name.localeCompare(b.name));
+
+      const projectsSummary = Object.keys(persisted.byProject).map(pName => {
+        const pb = persisted.byProject[pName];
+        const sb = sessionByProject[pName] || { totalHits: 0, cacheHits: 0, services: {} };
+        const topEntry = Object.entries(pb.services || {}).sort((a, b) => b[1] - a[1])[0];
+        return {
+          project: pName,
+          totalHits: Number(pb.totalHits) || 0,
+          sessionHits: Number(sb.totalHits) || 0,
+          cacheHits: Number(pb.cacheHits) || 0,
+          topService: topEntry ? `${topEntry[0]} (${topEntry[1]})` : '—',
+          serviceCount: Object.keys(pb.services || {}).filter(k => (pb.services[k] || 0) > 0).length,
+          lastHitAt: pb.lastHitAt
+        };
+      }).sort((a, b) => b.totalHits - a.totalHits);
+
+      return {
+        scope: useAll ? 'All Visited Projects' : target,
+        appVisits: persisted.appVisits,
+        totalHits,
+        sessionHits,
+        cacheHits,
+        lastHitAt,
+        services,
+        projectsSummary
+      };
+    }
+
+    function getStats() {
+      const persisted = loadPersisted();
+      return {
+        appVisits: persisted.appVisits,
+        totalApiHits: persisted.totalApiHits,
+        lastHitAt: persisted.lastHitAt,
+        sessionAppVisits,
+        sessionApiHits,
+        sessionCacheHits,
+        sessionStartedAt,
+        byProject: persisted.byProject,
+        byService: persisted.byService,
+        sessionByProject,
+        sessionByService
+      };
+    }
+
+    function resetStats() {
+      sessionAppVisits = 0;
+      sessionApiHits = 0;
+      sessionCacheHits = 0;
+      Object.keys(sessionByProject).forEach(k => delete sessionByProject[k]);
+      Object.keys(sessionByService).forEach(k => delete sessionByService[k]);
+      savePersisted({ appVisits: 0, totalApiHits: 0, lastHitAt: null, byProject: {}, byService: {} });
+      notify();
+    }
+
+    function onChange(fn) {
+      if (typeof fn === 'function') listeners.add(fn);
+      return () => listeners.delete(fn);
+    }
+
+    return {
+      STORAGE_KEY,
+      setActiveProject,
+      classifyServiceFromUrl,
+      inferProjectFromUrl,
+      recordAppVisit,
+      recordApiHit,
+      recordCacheHit,
+      enterEnterpriseFetch,
+      leaveEnterpriseFetch,
+      installFetchObserver,
+      getProjectBreakdown,
+      getStats,
+      resetStats,
+      onChange
+    };
+  }
+
+  const ServiceHitTracker = createServiceHitTracker();
 
   const AuthManager = createAuthManager();
 
@@ -537,6 +838,7 @@
         const entry = cache.get(key);
         if (entry.expiresAt > Date.now()) {
           telemetry.cacheHits++;
+          ServiceHitTracker.recordCacheHit(url, project);
           return options.includeHeaders ? { data: entry.data, headers: entry.headers } : entry.data;
         }
         cache.delete(key);
@@ -557,6 +859,7 @@
         let attempt = 0;
         while (true) {
           telemetry.totalRequests++;
+          ServiceHitTracker.recordApiHit(url, project);
           const fetchOpts = {
             method,
             headers: {
@@ -569,7 +872,13 @@
             ...(options.body ? { body: options.body } : {})
           };
 
-          const res = await fetch(url, fetchOpts);
+          ServiceHitTracker.enterEnterpriseFetch();
+          let res;
+          try {
+            res = await fetch(url, fetchOpts);
+          } finally {
+            ServiceHitTracker.leaveEnterpriseFetch();
+          }
 
           if (res.status === 203 || res.status === 401) {
             throw new Error('HTTP 401/203: Authentication failed or session expired.');
@@ -699,6 +1008,67 @@
     };
   }
 
+  // Volatile in-memory session storage for Azure Resource Manager (ARM) & Application Insights credentials.
+  function createAzureMonitorAuth() {
+    let armToken = '';
+    let appInsightsAppId = '';
+    let appInsightsApiKey = '';
+    let appInsightsBearer = '';
+
+    function setArmToken(token) {
+      armToken = String(token || '').trim().replace(/^Bearer\s+/i, '');
+      return !!armToken;
+    }
+
+    function getArmAuthHeader() {
+      return armToken ? ('Bearer ' + armToken) : '';
+    }
+
+    function isArmAuthenticated() {
+      return !!armToken;
+    }
+
+    function setAppInsightsCredentials({ appId = '', apiKey = '', bearerToken = '' } = {}) {
+      appInsightsAppId = String(appId || '').trim();
+      appInsightsApiKey = String(apiKey || '').trim();
+      appInsightsBearer = String(bearerToken || '').trim().replace(/^Bearer\s+/i, '');
+      return !!(appInsightsAppId && (appInsightsApiKey || appInsightsBearer));
+    }
+
+    function getAppInsightsCredentials() {
+      return {
+        configured: !!(appInsightsAppId && (appInsightsApiKey || appInsightsBearer)),
+        appId: appInsightsAppId,
+        hasApiKey: !!appInsightsApiKey,
+        hasBearer: !!appInsightsBearer,
+        getHeaders: () => {
+          if (appInsightsBearer) return { 'Authorization': 'Bearer ' + appInsightsBearer, 'Accept': 'application/json' };
+          if (appInsightsApiKey) return { 'x-api-key': appInsightsApiKey, 'Accept': 'application/json' };
+          return null;
+        }
+      };
+    }
+
+    function clear() {
+      armToken = '';
+      appInsightsAppId = '';
+      appInsightsApiKey = '';
+      appInsightsBearer = '';
+    }
+
+    return {
+      setArmToken,
+      getArmAuthHeader,
+      isArmAuthenticated,
+      setAppInsightsCredentials,
+      getAppInsightsCredentials,
+      clear
+    };
+  }
+
+  const AzureMonitorAuth = createAzureMonitorAuth();
+  AuthManager.onSessionClear(() => AzureMonitorAuth.clear());
+
   const EnterpriseClient = createEnterpriseClient(AuthManager);
 
   global.AzdoSecurity = {
@@ -711,7 +1081,9 @@
     redactText,
     redactSensitiveObject,
     AuthManager,
+    AzureMonitorAuth,
     EnterpriseClient,
+    ServiceHitTracker,
     getAuthHeader: () => AuthManager.getAuthHeader()
   };
   global.AzdoEnterpriseClient = EnterpriseClient;

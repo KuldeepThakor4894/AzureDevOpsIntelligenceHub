@@ -8,6 +8,10 @@ window.DashboardModule = {
   workItemDistChart: null,
   burndownChart: null,
   cfdChart: null,
+  serviceHitsChart: null,
+  serviceHitsScope: 'project',
+  serviceHitUnsubscribe: null,
+  serviceHitRenderTimer: null,
   eventsBound: false,
   cachedProjects: [],
   lastPipelineHealth: null,
@@ -166,15 +170,20 @@ window.DashboardModule = {
       this.cfdChart.destroy();
       this.cfdChart = null;
     }
+    if (this.serviceHitsChart) {
+      this.serviceHitsChart.destroy();
+      this.serviceHitsChart = null;
+    }
 
     // Clear chart canvases
-    ['azDashPipelineHealthCanvas', 'azDashWorkItemDistCanvas', 'azDashBurndownCanvas', 'azDashCfdCanvas'].forEach(id => {
+    ['azDashPipelineHealthCanvas', 'azDashWorkItemDistCanvas', 'azDashBurndownCanvas', 'azDashCfdCanvas', 'azDashServiceHitsCanvas'].forEach(id => {
       const c = document.getElementById(id);
       if (c) {
         const ctx = c.getContext('2d');
         if (ctx) ctx.clearRect(0, 0, c.width, c.height);
       }
     });
+    this.renderServiceHitsOverview('');
     document.getElementById('azDashWorkItemDistNotice')?.classList.add('hidden');
     document.getElementById('azDashBurndownNotice')?.classList.add('hidden');
     document.getElementById('azDashCfdNotice')?.classList.add('hidden');
@@ -328,6 +337,16 @@ window.DashboardModule = {
     this.currentPat = '';
 
     const cleanProject = project.trim();
+    window.AzdoSecurity?.ServiceHitTracker?.setActiveProject(cleanProject);
+    if (!this.serviceHitUnsubscribe && window.AzdoSecurity?.ServiceHitTracker) {
+      this.serviceHitUnsubscribe = window.AzdoSecurity.ServiceHitTracker.onChange(() => {
+        if (!this.currentProject) return;
+        clearTimeout(this.serviceHitRenderTimer);
+        this.serviceHitRenderTimer = setTimeout(() => {
+          this.renderServiceHitsOverview(this.currentProject);
+        }, 120);
+      });
+    }
 
     // Read time range selector
     const timeSelect = document.getElementById('dashTimeRangeSelect');
@@ -377,6 +396,9 @@ window.DashboardModule = {
 
       // Render the conditional Critical Alerts Banner
       this.renderCriticalAlertsBanner(criticalAlerts);
+
+      // Render Project-Wise App Services Hit Flow & Details
+      this.renderServiceHitsOverview(cleanProject);
 
       // Update Last updated timestamp
       this.updateLastUpdatedTimestamp();
@@ -1310,6 +1332,163 @@ window.DashboardModule = {
     });
   },
 
+  renderServiceHitsOverview(projectName) {
+    const tracker = window.AzdoSecurity?.ServiceHitTracker;
+    const flowEl = document.getElementById('azDashServiceFlowContainer');
+    const badgeEl = document.getElementById('dashServiceHitsTotalBadge');
+    const tbody = document.getElementById('azDashServiceHitsTableBody');
+    const canvas = document.getElementById('azDashServiceHitsCanvas');
+    if (!tracker) return;
+
+    const scopeMode = document.getElementById('dashServiceHitsScopeSelect')?.value || this.serviceHitsScope || 'project';
+    this.serviceHitsScope = scopeMode;
+
+    const targetProj = scopeMode === 'all' ? '__ALL__' : (projectName || this.currentProject || '');
+    if (!targetProj && scopeMode === 'project') {
+      if (badgeEl) badgeEl.textContent = `App Opens: ${tracker.getStats().appVisits} · 0 Hits`;
+      if (flowEl) {
+        flowEl.innerHTML = `<div class="az-empty-dash-state" style="padding:18px 0; width:100%;"><div style="font-size:12px; color:var(--text-muted);">Select a project to inspect live App Service request flow.</div></div>`;
+      }
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:18px; color:var(--text-muted);">Select a project to inspect project-wise service hits.</td></tr>`;
+      }
+      if (this.serviceHitsChart) {
+        this.serviceHitsChart.destroy();
+        this.serviceHitsChart = null;
+      }
+      return;
+    }
+
+    const breakdown = tracker.getProjectBreakdown(targetProj);
+    const orderedCatalog = [
+      'Pipelines & Builds',
+      'Release Management',
+      'Repositories & Git',
+      'Boards & Work Items',
+      'Agent Pools & Infra',
+      'Service Connections',
+      'Security & Identities',
+      'Advanced Security',
+      'Core & Org APIs'
+    ];
+    const svcLookup = new Map(breakdown.services.map(s => [s.name, s]));
+    const allServices = orderedCatalog.map(name => svcLookup.get(name) || { name, hits: 0, sessionHits: 0, sharePct: 0 });
+    breakdown.services.forEach(s => {
+      if (!orderedCatalog.includes(s.name)) allServices.push(s);
+    });
+
+    if (badgeEl) {
+      badgeEl.textContent = `App Opens: ${breakdown.appVisits} · ${breakdown.totalHits.toLocaleString()} API Hits (${breakdown.cacheHits.toLocaleString()} cached)`;
+    }
+
+    if (flowEl) {
+      const nodeColors = {
+        'Pipelines & Builds': '#0078d4',
+        'Release Management': '#107c10',
+        'Repositories & Git': '#7c3aed',
+        'Boards & Work Items': '#0284c7',
+        'Agent Pools & Infra': '#ea580c',
+        'Service Connections': '#0891b2',
+        'Security & Identities': '#6d28d9',
+        'Advanced Security': '#d13438',
+        'Core & Org APIs': '#64748b'
+      };
+      const branchesHtml = allServices.map(s => {
+        const isIdle = s.hits === 0;
+        const barColor = nodeColors[s.name] || '#0078d4';
+        const pct = Math.min(100, s.sharePct || 0);
+        return `
+          <div class="az-flow-service-node ${isIdle ? 'idle-node' : ''}" style="border-left-color:${isIdle ? 'var(--azure-border-light)' : barColor};">
+            <div class="az-flow-svc-top">
+              <span class="az-flow-svc-name" title="${this.escapeHtml(s.name)}">${this.escapeHtml(s.name)}</span>
+              <span class="az-flow-svc-count">${s.hits.toLocaleString()}</span>
+            </div>
+            <div class="az-flow-svc-bar-bg">
+              <div class="az-flow-svc-bar-fill" style="width:${pct}%; background:${barColor};"></div>
+            </div>
+            <div class="az-flow-svc-meta">
+              <span>Session: ${s.sessionHits.toLocaleString()}</span>
+              <span>${pct.toFixed(1)}% share</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      flowEl.innerHTML = `
+        <div class="az-flow-hub-col">
+          <div class="az-flow-hub-card">
+            <div class="az-flow-hub-label">App Entry</div>
+            <div class="az-flow-hub-val">${breakdown.appVisits.toLocaleString()} Opens</div>
+            <div class="az-flow-hub-sub">Browser launches</div>
+          </div>
+          <div class="az-flow-arrow" aria-hidden="true">➔</div>
+          <div class="az-flow-hub-card project-node">
+            <div class="az-flow-hub-label">Project Scope</div>
+            <div class="az-flow-hub-val" title="${this.escapeHtml(breakdown.scope)}">${this.escapeHtml(breakdown.scope)}</div>
+            <div class="az-flow-hub-sub">${breakdown.totalHits.toLocaleString()} live · ${breakdown.cacheHits.toLocaleString()} cached</div>
+          </div>
+          <div class="az-flow-arrow" aria-hidden="true">➔</div>
+        </div>
+        <div class="az-flow-branches-grid">
+          ${branchesHtml}
+        </div>
+      `;
+    }
+
+    if (tbody) {
+      if (!breakdown.projectsSummary.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:18px; color:var(--text-muted);">No project hits recorded yet.</td></tr>`;
+      } else {
+        tbody.innerHTML = breakdown.projectsSummary.map(row => {
+          const isCurrent = row.project === (projectName || this.currentProject);
+          return `
+            <tr style="${isCurrent ? 'background:rgba(0,120,212,0.06); font-weight:600;' : ''}">
+              <td>${this.escapeHtml(row.project)} ${isCurrent ? '<span class="badge badge-blue" style="font-size:9.5px; margin-left:4px;">Active</span>' : ''}</td>
+              <td><strong>${row.totalHits.toLocaleString()}</strong> <span style="font-size:10.5px; color:var(--text-muted);">(${row.sessionHits} sess)</span></td>
+              <td>${row.cacheHits.toLocaleString()}</td>
+              <td>${this.escapeHtml(row.topService)}</td>
+              <td>${row.lastHitAt ? this.escapeHtml(this.formatRelativeTime(row.lastHitAt)) : '—'}</td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      if (this.serviceHitsChart) {
+        this.serviceHitsChart.destroy();
+        this.serviceHitsChart = null;
+      }
+      const isDark = document.body.classList.contains('theme-dark') || window.HubApp?.currentTheme === 'dark';
+      const textColor = isDark ? '#94a3b8' : '#64748b';
+      const gridColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)';
+      const activeSvcs = allServices.filter(s => s.hits > 0);
+      const chartList = activeSvcs.length ? activeSvcs : allServices.slice(0, 6);
+
+      this.serviceHitsChart = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: chartList.map(s => s.name.split(' & ')[0]),
+          datasets: [{
+            label: 'API Service Hits',
+            data: chartList.map(s => s.hits),
+            backgroundColor: ['#0078d4', '#107c10', '#7c3aed', '#0284c7', '#ea580c', '#0891b2', '#6d28d9', '#d13438', '#64748b']
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { grid: { display: false }, ticks: { color: textColor, font: { size: 10 } } },
+            y: { beginAtZero: true, grid: { color: gridColor }, ticks: { color: textColor, font: { size: 10 }, precision: 0 } }
+          }
+        }
+      });
+    }
+  },
+
   // Visual 1: Render Pipeline Health Chart (Chart.js Doughnut)
   renderPipelineHealthChart(passed, failed, running) {
     const canvas = document.getElementById('azDashPipelineHealthCanvas');
@@ -1697,6 +1876,17 @@ window.DashboardModule = {
         const prMod = document.getElementById('prRepoSelect');
         if (prMod) prMod.value = '-- All Repositories --';
         window.HubApp.switchView('prs');
+      }
+    });
+
+    document.getElementById('dashServiceHitsScopeSelect')?.addEventListener('change', (e) => {
+      this.serviceHitsScope = e.target.value || 'project';
+      this.renderServiceHitsOverview(this.currentProject);
+    });
+
+    document.getElementById('btnDashOpenAppServices')?.addEventListener('click', () => {
+      if (window.HubApp && typeof window.HubApp.switchView === 'function') {
+        window.HubApp.switchView('appservices', true);
       }
     });
   },

@@ -292,6 +292,13 @@ window.HubApp = {
       cardTitle: 'Work Items & Backlog',
       path: '/dev.azure.com/workitems',
       substepId: 'substepWorkItems'
+    },
+    appservices: {
+      title: 'Project-Wise Azure App Services, Databases & Hit Analytics',
+      subtitle: 'Inspect API & UI App Services, Databases, Azure Regions, Environments & Azure Monitor request hits',
+      cardTitle: 'Azure App Services & Databases',
+      path: '/dev.azure.com/appservices',
+      substepId: null
     }
   },
 
@@ -307,6 +314,8 @@ window.HubApp = {
     this.applyDashboardWidgetPrefs();
     this.enableTableSorting();
     this.initResponsiveLayout();
+    this.initServiceHitTracking();
+    window.AppServicesModule?.initEvents?.();
     this.goToScreen(1);
 
     if (window.AzdoSecurity?.AuthManager) {
@@ -1163,7 +1172,8 @@ window.HubApp = {
       widgetSprintBurndown: true,
       widgetCumulativeFlow: true,
       widgetOpenPrTable: true,
-      widgetRecentActivity: true
+      widgetRecentActivity: true,
+      widgetServiceHits: true
     };
   },
 
@@ -1219,18 +1229,29 @@ window.HubApp = {
     this.setStatus('Dashboard widgets reset to default layout.', 'success');
   },
 
+  initServiceHitTracking() {
+    const tracker = window.AzdoSecurity?.ServiceHitTracker;
+    if (!tracker) return;
+    tracker.installFetchObserver();
+    tracker.recordAppVisit();
+  },
+
   openDashSettingsModal() {
     const org = this.getOrg() || 'Not Connected';
     const project = document.getElementById('projectSelect')?.value || 'None';
     const authMode = window.AzdoSecurity?.AuthManager?.getAuthType?.() || 'pat';
     const lastUpdated = document.getElementById('dashLastUpdatedText')?.textContent?.trim() || 'Never';
     const auditCount = window.AzdoSecurity?.AuthManager?.getAuditLog?.().length || 0;
+    const hitStats = window.AzdoSecurity?.ServiceHitTracker?.getStats?.();
+    const hitsText = hitStats
+      ? `App Opens: ${hitStats.appVisits} | Total API Hits: ${hitStats.totalApiHits}`
+      : '';
     const tel = window.AzdoEnterpriseClient?.getTelemetry?.();
     const telText = tel
       ? `Requests: ${tel.totalRequests} | Cache Hits: ${tel.cacheHits} | 429 Throttles: ${tel.throttled429Count} | Retries: ${tel.retryCount} | Avg Latency: ${tel.avgLatencyMs}ms`
       : 'Telemetry Ready';
     this.showModal(
-      `Session Diagnostics — Organization: ${org} | Known Orgs: ${this.getKnownOrganizations().length} | Active Project: ${project} | Auth Mode: ${String(authMode).toUpperCase()} | Freshness: ${lastUpdated} | Audit Events: ${auditCount} | ${telText}`
+      `Session Diagnostics — Organization: ${org} | Known Orgs: ${this.getKnownOrganizations().length} | Active Project: ${project} | Auth Mode: ${String(authMode).toUpperCase()} | Freshness: ${lastUpdated} | Audit Events: ${auditCount} | ${hitsText ? hitsText + ' | ' : ''}${telText}`
     );
   },
 
@@ -1833,6 +1854,16 @@ window.HubApp = {
       return;
     }
 
+    window.AzdoSecurity?.ServiceHitTracker?.setActiveProject(project);
+    if (window.AppServicesModule) {
+      window.AppServicesModule.userSelectedAll = false;
+      window.AppServicesModule.filters.project = project || 'all';
+      const appSvcProjFilter = document.getElementById('appSvcProjectFilter');
+      if (appSvcProjFilter && project && Array.from(appSvcProjFilter.options).some(o => o.value === project)) {
+        appSvcProjFilter.value = project;
+      }
+    }
+
     const activeLabel = document.getElementById('activeProjectLabel');
     if (activeLabel) activeLabel.textContent = project || 'Select Project';
 
@@ -2127,6 +2158,7 @@ window.HubApp = {
       'view-dashboard',
       'view-executive',
       'view-devsecops',
+      'view-appservices',
       'view-repositories',
       'view-policies',
       'view-prs',
@@ -2153,6 +2185,31 @@ window.HubApp = {
     if (viewKey === 'dashboard' && project) {
       if (!window.DashboardModule || window.DashboardModule.currentProject !== project) {
         this.execDashboardFetch();
+      }
+    }
+
+    // Bind and auto-load App Services view when user navigates to it
+    if (viewKey === 'appservices') {
+      const appSvcMod = window.AppServicesModule;
+      appSvcMod?.initEvents?.();
+      appSvcMod?.updateArmAuthStatusBanner?.();
+      if (this.cachedProjects?.length) {
+        appSvcMod?.populateProjectFilterOptions?.(this.cachedProjects.map(p => p.name));
+      }
+      if (appSvcMod && !appSvcMod.userSelectedAll && project) {
+        appSvcMod.filters.project = project;
+        const projFilter = document.getElementById('appSvcProjectFilter');
+        if (projFilter && Array.from(projFilter.options).some(o => o.value === project)) {
+          projFilter.value = project;
+        }
+      }
+      const targetScope = (appSvcMod?.userSelectedAll || !project)
+        ? 'all'
+        : (appSvcMod?.filters?.project && appSvcMod.filters.project !== 'all' ? appSvcMod.filters.project : project);
+      if ((project || this.cachedProjects?.length) && appSvcMod && appSvcMod.fetchedScopeKey !== targetScope && appSvcMod.fetchedScopeKey !== 'all') {
+        this.execAppServicesFetch();
+      } else if (appSvcMod && appSvcMod.fetchedScopeKey === 'all') {
+        appSvcMod.applyFiltersAndRender();
       }
     }
 
@@ -2215,6 +2272,9 @@ window.HubApp = {
         break;
       case 'devsecops':
         this.execDevSecOpsFetch();
+        break;
+      case 'appservices':
+        this.execAppServicesFetch();
         break;
     }
   },
@@ -2400,6 +2460,33 @@ window.HubApp = {
       await window.DevSecOpsModule.fetch(this.getOrg(), project);
       this.setStatus('DevSecOps security audit completed.', 'success');
     } catch (e) { this.setStatus(e.message, 'error', () => this.execDevSecOpsFetch()); }
+  },
+
+  async execAppServicesFetch() {
+    const selectedTopProject = document.getElementById('projectSelect')?.value || '';
+    const mod = window.AppServicesModule;
+    const allProjectNames = (this.cachedProjects || []).map(p => p.name).filter(Boolean);
+    const useAll = !!(mod?.userSelectedAll || !selectedTopProject);
+    const targetProject = useAll
+      ? (selectedTopProject || allProjectNames[0] || '')
+      : (mod?.filters?.project && mod.filters.project !== 'all' && allProjectNames.includes(mod.filters.project)
+        ? mod.filters.project
+        : (selectedTopProject || allProjectNames[0] || ''));
+
+    if (!targetProject && !allProjectNames.length) {
+      return this.showModal('Please connect to an Azure DevOps organization first.');
+    }
+    const scopeProjects = useAll ? this.cachedProjects : (targetProject ? [targetProject] : this.cachedProjects);
+    try {
+      this.setStatus(useAll
+        ? 'Discovering all authorized projects Azure App Services, Databases & Monitor telemetry...'
+        : `Discovering ${targetProject} Azure App Services, Databases & Monitor telemetry...`, 'info');
+      await mod.fetch(this.getOrg(), targetProject, scopeProjects, {
+        allProjectsList: allProjectNames,
+        syncSelectedProject: !useAll
+      });
+      this.setStatus(useAll ? 'All Projects App Services & Databases loaded.' : `${targetProject} App Services & Databases loaded.`, 'success');
+    } catch (e) { this.setStatus(e.message, 'error', () => this.execAppServicesFetch()); }
   },
 
   async execDashboardFetch() {
@@ -2856,6 +2943,11 @@ window.HubApp = {
       rows = list.map(f => [f.severity, f.domain, f.title, f.resource, f.state, f.source, f.remediation]);
       entityName = 'security findings';
       defaultFilename = `AzureDevOps_DevSecOps_${cleanProject}_${timestamp}.csv`;
+    }
+    // 9d. AZURE APP SERVICES & DATABASES VIEW
+    else if (view === 'appservices' && window.AppServicesModule?.allResources?.length) {
+      window.AppServicesModule.exportCsv();
+      return;
     }
 
     // FALLBACK: If no active module dataset was available, extract from visible DOM table

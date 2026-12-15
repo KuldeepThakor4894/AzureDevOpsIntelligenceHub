@@ -195,4 +195,58 @@
     t.assertEqual(execMetrics.buildsCount, 1000, 'Processed all 1000 builds');
     t.assert(elapsedMs < 1000, `1,500-record executive aggregation took ${elapsedMs.toFixed(1)}ms (< 1000ms)`);
   });
+
+  T.test('Phase 7.6: ServiceHitTracker aggregates project-wise service hits and renders Dashboard flow chart', async (t) => {
+    const tracker = window.AzdoSecurity.ServiceHitTracker;
+    const client = window.AzdoEnterpriseClient;
+    tracker.resetStats();
+    client.invalidateCache();
+    client.configure({ cacheTtlMs: 30000 });
+    window.AzdoSecurity.AuthManager.setSession({ org: 'org-hits', token: 'pat-hits', authType: 'pat' });
+
+    const origFetch = window.fetch;
+    window.fetch = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: (k) => k.toLowerCase() === 'content-type' ? 'application/json' : '' },
+      json: async () => ({ value: [{ id: 'p1' }] })
+    });
+
+    try {
+      tracker.recordAppVisit();
+      await client.fetchJson('https://dev.azure.com/org-hits/ProjH/_apis/build/builds?api-version=6.0', { org: 'org-hits', project: 'ProjH', userId: 'u1' });
+      await client.fetchJson('https://dev.azure.com/org-hits/ProjH/_apis/git/repositories?api-version=7.1', { org: 'org-hits', project: 'ProjH', userId: 'u1' });
+      // Cache hit on ProjH Pipelines
+      await client.fetchJson('https://dev.azure.com/org-hits/ProjH/_apis/build/builds?api-version=6.0', { org: 'org-hits', project: 'ProjH', userId: 'u1' });
+      // Separate project ProjAlpha
+      await client.fetchJson('https://dev.azure.com/org-hits/ProjAlpha/_apis/wit/wiql?api-version=7.1', { org: 'org-hits', project: 'ProjAlpha', userId: 'u1' });
+
+      const projH = tracker.getProjectBreakdown('ProjH');
+      t.assertEqual(projH.appVisits, 1, 'Recorded 1 genuine app visit');
+      t.assertEqual(projH.totalHits, 2, 'ProjH recorded exactly 2 live API hits');
+      t.assertEqual(projH.cacheHits, 1, 'ProjH recorded 1 cache hit');
+
+      const pipeSvc = projH.services.find(s => s.name === 'Pipelines & Builds');
+      const repoSvc = projH.services.find(s => s.name === 'Repositories & Git');
+      t.assertEqual(pipeSvc?.hits, 1, 'Pipelines & Builds isolated accurately for ProjH');
+      t.assertEqual(repoSvc?.hits, 1, 'Repositories & Git isolated accurately for ProjH');
+
+      const allProjects = tracker.getProjectBreakdown('__ALL__');
+      t.assertEqual(allProjects.totalHits, 3, 'All-project aggregation sums live hits cleanly');
+
+      window.DashboardModule.currentProject = 'ProjH';
+      document.getElementById('dashServiceHitsScopeSelect').value = 'project';
+      window.DashboardModule.renderServiceHitsOverview('ProjH');
+
+      const flowHtml = document.getElementById('azDashServiceFlowContainer').innerHTML;
+      const tableText = document.getElementById('azDashServiceHitsTableBody').textContent;
+      t.assert(flowHtml.includes('Pipelines &amp; Builds') && flowHtml.includes('ProjH'), 'Dashboard flow renders project node & individual App Services');
+      t.assert(tableText.includes('ProjH') && tableText.includes('ProjAlpha'), 'Project-wise breakdown table lists each visited project');
+      t.assert(document.getElementById('dashServiceHitsTotalBadge').textContent.includes('2 API Hits'), 'Dashboard widget badge reflects project hit count');
+    } finally {
+      window.fetch = origFetch;
+      window.AzdoSecurity.AuthManager.clearSession('test-end');
+      client.invalidateCache();
+    }
+  });
 })(window.TestRunner);

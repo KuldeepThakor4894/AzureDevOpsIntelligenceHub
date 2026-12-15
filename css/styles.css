@@ -4354,6 +4354,166 @@ html {
   flex-shrink: 0;
 }
 
+/* Dashboard App Services Hit Flow Diagram */
+.az-service-flow-root {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 14px;
+  background: var(--azure-canvas-subtle);
+  border: 1px solid var(--azure-border);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+
+body.theme-dark .az-service-flow-root {
+  background: var(--azure-surface-alt);
+}
+
+.az-flow-hub-col {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.az-flow-hub-card {
+  min-width: 150px;
+  padding: 12px 14px;
+  background: var(--azure-surface);
+  border: 1px solid var(--azure-border);
+  border-top: 3px solid var(--azure-blue);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+}
+
+.az-flow-hub-card.project-node {
+  border-top-color: #7c3aed;
+}
+
+.az-flow-hub-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.az-flow-hub-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin: 2px 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+.az-flow-hub-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.az-flow-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--azure-blue);
+  font-size: 16px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.az-flow-branches-grid {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.az-flow-service-node {
+  padding: 10px 12px;
+  background: var(--azure-surface);
+  border: 1px solid var(--azure-border);
+  border-left: 3px solid var(--azure-blue);
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.az-flow-service-node.idle-node {
+  border-left-color: var(--azure-border-light);
+  opacity: 0.78;
+}
+
+.az-flow-svc-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.az-flow-svc-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.az-flow-svc-count {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--azure-blue);
+  flex-shrink: 0;
+}
+
+body.theme-dark .az-flow-svc-count {
+  color: #38bdf8;
+}
+
+.az-flow-svc-bar-bg {
+  width: 100%;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--azure-surface-hover);
+  overflow: hidden;
+}
+
+.az-flow-svc-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--azure-blue);
+}
+
+.az-flow-svc-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+@media (max-width: 960px) {
+  .az-service-flow-root {
+    flex-direction: column;
+  }
+
+  .az-flow-hub-col {
+    flex-wrap: wrap;
+  }
+
+  .az-flow-arrow {
+    transform: rotate(90deg);
+    align-self: center;
+  }
+}
+
 /* Big Monitors & 4K / Ultrawide Displays (>= 1600px) */
 @media (min-width: 1600px) {
   :root,

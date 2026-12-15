@@ -126,6 +126,17 @@
                 <span class="nav-label">Executive Insights</span>
               </a>
             </li>
+            <li>
+              <a href="#" class="nav-item" data-view="appservices" id="nav-appservices">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="3" width="20" height="7" rx="2"></rect>
+                  <rect x="2" y="14" width="20" height="7" rx="2"></rect>
+                  <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
+                  <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
+                </svg>
+                <span class="nav-label">Azure App Services</span>
+              </a>
+            </li>
           </ul>
         </div>
 
@@ -1275,6 +1286,78 @@
                     </div>
                   </div>
 
+                </div>
+
+                <!-- 5. Project-Wise App Services Hit Flow Chart & Details -->
+                <div class="az-widget-grid" style="margin-top:16px;">
+                  <div class="az-widget-card az-widget-col-12" id="widgetServiceHits">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="2" style="margin-right:5px; vertical-align:text-bottom;">
+                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+                          </svg>
+                          <span>App Services Hit Flow &amp; Project-Wise Status</span>
+                        </div>
+                        <div class="az-widget-subtitle">Live request flow from App launch through individual Azure
+                          DevOps App Services per project</div>
+                      </div>
+                      <div class="az-widget-header-tools"
+                        style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <select id="dashServiceHitsScopeSelect" class="az-dash-select-sm"
+                          title="Select Project Scope for Service Hits">
+                          <option value="project" selected>Selected Project</option>
+                          <option value="all">All Visited Projects</option>
+                        </select>
+                        <span class="az-badge-health" id="dashServiceHitsTotalBadge">App Opens: 0 · 0 Hits</span>
+                        <button type="button" class="az-btn-action" id="btnDashOpenAppServices"
+                          style="padding:4px 8px; font-size:11px;">App Services &amp; DBs →</button>
+                      </div>
+                    </div>
+
+                    <!-- Interactive Service Hit Flow Diagram -->
+                    <div id="azDashServiceFlowContainer" class="az-service-flow-root">
+                      <div class="az-empty-dash-state" style="padding:18px 0;">
+                        <div style="font-size:12px; color:var(--text-muted);">Select a project to inspect live App
+                          Service request flow.</div>
+                      </div>
+                    </div>
+
+                    <!-- Individual Service Distribution Chart & Project-Wise Summary Table -->
+                    <div class="az-widget-grid" style="margin-top:14px;">
+                      <div class="az-widget-col-6" style="min-width:0;">
+                        <div style="font-size:12px; font-weight:700; color:var(--text-main); margin-bottom:8px;">Hits by
+                          Individual App Service</div>
+                        <div class="az-chart-box" style="height:210px; position:relative;">
+                          <canvas id="azDashServiceHitsCanvas"></canvas>
+                        </div>
+                      </div>
+                      <div class="az-widget-col-6" style="min-width:0;">
+                        <div style="font-size:12px; font-weight:700; color:var(--text-main); margin-bottom:8px;">
+                          Project-Wise Service Hit Breakdown</div>
+                        <div class="az-dash-table-wrapper" style="max-height:210px; overflow-y:auto;">
+                          <table class="portal-table" id="azDashServiceHitsTable">
+                            <thead>
+                              <tr>
+                                <th>PROJECT</th>
+                                <th>API HITS</th>
+                                <th>CACHED</th>
+                                <th>TOP APP SERVICE</th>
+                                <th>LAST HIT</th>
+                              </tr>
+                            </thead>
+                            <tbody id="azDashServiceHitsTableBody">
+                              <tr>
+                                <td colspan="5" style="text-align:center; padding:18px; color:var(--text-muted);">No
+                                  project hits recorded yet.</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
               </div> <!-- /az-dashboard-wrapper -->
@@ -3980,10 +4063,195 @@
                         <tr>
                           <td colspan="6" style="padding:32px; text-align:center; color:var(--text-muted);">Click
                             <strong>"Run Security Audit"</strong> above to inspect branch protection, service connection
-                            risks, and authorized security integrations.</td>
+                            risks, and authorized security integrations.
+                          </td>
                         </tr>
                       </tbody>
                     </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- =================================================================
+                 VIEW 1d: PROJECT-WISE AZURE APP SERVICES, DATABASES & HIT ANALYTICS
+                 ================================================================= -->
+            <section id="view-appservices" class="data-view hidden">
+              <div class="module-container module-padded-container" style="position:relative;">
+                <div id="appSvcLoadingOverlay" class="az-dash-loading-overlay hidden">
+                  <div class="az-dash-spinner"></div>
+                  <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-top:8px;">Discovering
+                    project-wise Azure App Services, Databases &amp; Azure Monitor hit telemetry...</div>
+                </div>
+
+                <!-- Optional Volatile-Memory Azure ARM & Application Insights Session Connector -->
+                <div class="module-header-bar" style="flex-direction:column; align-items:stretch; gap:10px;">
+                  <div
+                    style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <strong style="font-size:13px; color:var(--text-main);">Azure Resource Manager &amp; Monitor
+                        Connection</strong>
+                      <span class="badge badge-warning" id="appSvcArmStatusBadge">Azure DevOps Only (ARM Not
+                        Connected)</span>
+                    </div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <input type="password" id="appSvcArmTokenInput" class="mod-input" style="flex:2 1 260px;"
+                      autocomplete="off" spellcheck="false"
+                      placeholder="Optional ARM Bearer Token (https://management.azure.com/.default) for full App Services, DBs &amp; Azure Monitor Hits"
+                      aria-label="Azure Resource Manager Bearer Token" />
+                    <input type="text" id="appSvcAiAppIdInput" class="mod-input" style="flex:1 1 160px;"
+                      autocomplete="off" placeholder="Optional App Insights App ID"
+                      aria-label="Application Insights Application ID" />
+                    <input type="password" id="appSvcAiKeyInput" class="mod-input" style="flex:1 1 160px;"
+                      autocomplete="off" spellcheck="false" placeholder="Optional App Insights API Key"
+                      aria-label="Application Insights API Key" />
+                    <button type="button" id="btnAppSvcArmConnect" class="btn-portal-primary">Connect Azure
+                      Monitor</button>
+                    <button type="button" id="btnAppSvcArmClear" class="mod-btn-action hidden">Disconnect ARM</button>
+                  </div>
+                </div>
+
+                <!-- Filters & Time Range Bar -->
+                <div class="module-header-bar module-toolbar">
+                  <div class="module-toolbar-left">
+                    <div class="mod-control-group">
+                      <label for="appSvcProjectFilter" class="mod-control-label">Project:</label>
+                      <select id="appSvcProjectFilter" class="mod-select">
+                        <option value="all">All Authorized Projects</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group">
+                      <label for="appSvcEnvFilter" class="mod-control-label">Environment:</label>
+                      <select id="appSvcEnvFilter" class="mod-select">
+                        <option value="all">All Environments</option>
+                        <option value="Dev">Dev</option>
+                        <option value="QA">QA</option>
+                        <option value="UAT">UAT</option>
+                        <option value="PreProd">PreProd</option>
+                        <option value="Production">Production</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group">
+                      <label for="appSvcTypeFilter" class="mod-control-label">Type:</label>
+                      <select id="appSvcTypeFilter" class="mod-select">
+                        <option value="all">All Types</option>
+                        <option value="API">API App Services</option>
+                        <option value="UI">UI App Services</option>
+                        <option value="Database">Databases</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group">
+                      <label for="appSvcTimeRangeSelect" class="mod-control-label">Window:</label>
+                      <select id="appSvcTimeRangeSelect" class="mod-select">
+                        <option value="24h">Last 24 Hours</option>
+                        <option value="7d" selected>Last 7 Days</option>
+                        <option value="30d">Last 30 Days</option>
+                        <option value="custom">Custom Date Range</option>
+                      </select>
+                    </div>
+                    <div class="mod-control-group hidden" id="appSvcCustomRangeGroup">
+                      <label for="appSvcDateFrom" class="mod-control-label">From:</label>
+                      <input type="date" id="appSvcDateFrom" class="mod-input" />
+                      <label for="appSvcDateTo" class="mod-control-label">To:</label>
+                      <input type="date" id="appSvcDateTo" class="mod-input" />
+                    </div>
+                  </div>
+                  <div class="module-toolbar-right">
+                    <span class="az-last-updated-text" id="appSvcLastUpdatedText">Updated: —</span>
+                    <button type="button" id="btnRefreshAppServices" class="btn-portal-primary">Load Resources &amp;
+                      Hits</button>
+                    <button type="button" id="btnExportAppSvcCsv" class="mod-btn-action">Export CSV</button>
+                    <button type="button" id="btnExportAppSvcXlsx" class="mod-btn-action">Export Excel (.xlsx)</button>
+                  </div>
+                </div>
+
+                <!-- Summary KPI Cards -->
+                <div class="module-summary-grid grid-5">
+                  <div class="module-summary-card accent-blue">
+                    <div class="mod-card-header"><span class="mod-card-label">API App Services</span><span
+                        class="mod-card-badge badge-blue">API</span></div>
+                    <div class="mod-card-val" id="appSvcValApis">—</div>
+                    <div class="mod-card-sub">Backend &amp; API services</div>
+                  </div>
+                  <div class="module-summary-card accent-purple">
+                    <div class="mod-card-header"><span class="mod-card-label">UI App Services</span><span
+                        class="mod-card-badge badge-purple">UI</span></div>
+                    <div class="mod-card-val" id="appSvcValUis">—</div>
+                    <div class="mod-card-sub">Frontend &amp; portal apps</div>
+                  </div>
+                  <div class="module-summary-card accent-green">
+                    <div class="mod-card-header"><span class="mod-card-label">Databases</span><span
+                        class="mod-card-badge badge-green">Data</span></div>
+                    <div class="mod-card-val" id="appSvcValDbs">—</div>
+                    <div class="mod-card-sub">SQL, Cosmos, PostgreSQL &amp; MySQL</div>
+                  </div>
+                  <div class="module-summary-card accent-teal">
+                    <div class="mod-card-header"><span class="mod-card-label">Total Resources</span><span
+                        class="mod-card-badge badge-blue">Scope</span></div>
+                    <div class="mod-card-val" id="appSvcValTotal">—</div>
+                    <div class="mod-card-sub">All matched project resources</div>
+                  </div>
+                  <div class="module-summary-card accent-orange">
+                    <div class="mod-card-header"><span class="mod-card-label">Total Hits / Requests</span><span
+                        class="mod-card-badge badge-orange">Monitor</span></div>
+                    <div class="mod-card-val" id="appSvcValHits">—</div>
+                    <div class="mod-card-sub" id="appSvcSubHits">Connect ARM / App Insights for hit telemetry</div>
+                  </div>
+                </div>
+
+                <!-- Usage Trend & Project Breakdown Charts -->
+                <div class="az-widget-grid">
+                  <div class="az-widget-card az-widget-col-7">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Usage &amp; Hit Trends Over Time</div>
+                        <div class="az-widget-subtitle">Authentic Azure Monitor request &amp; error (4xx/5xx) timeseries
+                        </div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px; position:relative;">
+                      <canvas id="appSvcTrendCanvas"></canvas>
+                      <div id="appSvcTrendNotice" class="az-empty-dash-state hidden"
+                        style="position:absolute; inset:0; background:var(--azure-surface); display:flex; flex-direction:column; align-items:center; justify-content:center; padding:16px; text-align:center;">
+                      </div>
+                    </div>
+                  </div>
+                  <div class="az-widget-card az-widget-col-5">
+                    <div class="az-widget-header">
+                      <div>
+                        <div class="az-widget-title">Project-Wise Resource Distribution</div>
+                        <div class="az-widget-subtitle">API App Services, UI App Services &amp; Databases per project
+                        </div>
+                      </div>
+                    </div>
+                    <div class="az-chart-box" style="height:220px;"><canvas id="appSvcBreakdownCanvas"></canvas></div>
+                  </div>
+                </div>
+
+                <!-- Search & Expand/Collapse Controls -->
+                <div class="mod-table-toolbar">
+                  <div class="mod-search-input-wrap">
+                    <input type="text" id="appSvcSearchInput" class="mod-input" <svg class="mod-search-icon"
+                      viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                    <input type="text" id="appSvcSearchInput"
+                      placeholder="Search project, App Service, database, server, region, or resource group..."
+                      aria-label="Search project and Azure resources" />
+                  </div>
+                  <div class="mod-toolbar-right" style="gap:8px;">
+                    <button type="button" id="btnAppSvcExpandAll" class="mod-btn-action">Expand All Projects</button>
+                    <button type="button" id="btnAppSvcCollapseAll" class="mod-btn-action">Collapse All</button>
+                  </div>
+                </div>
+
+                <!-- Expandable Project-Wise Resource Accordions -->
+                <div id="appSvcProjectsContainer">
+                  <div class="mod-table-card" style="padding:32px; text-align:center; color:var(--text-muted);">
+                    Click <strong>"Load Resources &amp; Hits"</strong> above to inspect project-wise API App Services,
+                    UI App Services, Databases, and Azure Monitor hit telemetry.
                   </div>
                 </div>
               </div>
@@ -4061,6 +4329,8 @@
             class="dash-widget-toggle" value="widgetOpenPrTable" checked> Open Pull Requests</label>
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
             class="dash-widget-toggle" value="widgetRecentActivity" checked> Recent Activity</label>
+        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
+            class="dash-widget-toggle" value="widgetServiceHits" checked> App Services Hit Flow</label>
       </div>
       <div class="modal-actions">
         <button type="button" id="btnDashEditReset" class="btn-secondary">Reset Defaults</button>
@@ -4198,6 +4468,7 @@
   <script src="js/dashboard.js?v=19.6"></script>
   <script src="js/executive.js?v=20.0"></script>
   <script src="js/devsecops.js?v=20.0"></script>
+  <script src="js/appservices.js?v=20.0"></script>
   <script src="js/ext-sdk-adapter.js?v=20.0"></script>
   <script src="js/app.js?v=20.0"></script>
 </body>
