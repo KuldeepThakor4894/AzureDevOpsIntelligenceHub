@@ -457,8 +457,22 @@
         devopsEnv: devopsMatch?.environment !== 'Unspecified' ? devopsMatch?.environment : ''
       });
       const cleanUrl = host ? sanitizeUrl(`https://${host}`, '') : '';
+      const armId = String(site.id || '');
+      const azurePortalUrl = armId.startsWith('/subscriptions/')
+        ? sanitizeUrl(`https://portal.azure.com/#resource${armId}`, '')
+        : '';
+      const siteProps = site.properties || {};
+      const siteCfg = siteProps.siteConfig || {};
+      const httpsOnly = typeof siteProps.httpsOnly === 'boolean' ? siteProps.httpsOnly : null;
+      const minTlsVersion = siteCfg.minTlsVersion ? String(siteCfg.minTlsVersion) : '';
+      const runtimeStack = String(
+        siteCfg.linuxFxVersion ||
+        siteCfg.windowsFxVersion ||
+        (siteCfg.netFrameworkVersion ? `.NET ${siteCfg.netFrameworkVersion}` : '') ||
+        (String(site.kind || '').toLowerCase().includes('functionapp') ? 'Azure Functions' : '')
+      );
 
-      mergedByKey.set(String(site.id).toLowerCase(), {
+      mergedByKey.set(armId.toLowerCase(), {
         project: cleanProj,
         id: site.id,
         armId: site.id,
@@ -470,7 +484,11 @@
         environment: env,
         hostname: host || 'Unavailable',
         url: cleanUrl,
-        status: site.properties?.state || 'Unknown',
+        azurePortalUrl,
+        status: siteProps.state || 'Unknown',
+        httpsOnly,
+        minTlsVersion,
+        runtimeStack,
         subscriptionId: subId,
         serverName: '',
         tags: site.tags || {},
@@ -504,8 +522,12 @@
         devopsEnv: devopsMatch?.environment !== 'Unspecified' ? devopsMatch?.environment : ''
       });
       const dbStatus = db.properties?.status || db.properties?.state || db.status || 'Available';
+      const dbArmId = String(db.id || '');
+      const dbPortalUrl = dbArmId.startsWith('/subscriptions/')
+        ? sanitizeUrl(`https://portal.azure.com/#resource${dbArmId}`, '')
+        : '';
 
-      mergedByKey.set(String(db.id).toLowerCase(), {
+      mergedByKey.set(dbArmId.toLowerCase(), {
         project: cleanProj,
         id: db.id,
         armId: db.id,
@@ -517,6 +539,7 @@
         environment: env,
         hostname: db.properties?.fullyQualifiedDomainName || db.properties?.documentEndpoint || serverName || '',
         url: '',
+        azurePortalUrl: dbPortalUrl,
         status: dbStatus,
         subscriptionId: subId,
         serverName: serverName || '—',
@@ -560,6 +583,9 @@
     eventsBound: false,
     lastFetchedAt: null,
     hasArmConnection: false,
+    armAuthExpired: false,
+    armThrottleCount: 0,
+    lastArmError: '',
 
     escapeHtml,
     sanitizeUrl,
@@ -635,7 +661,10 @@
       const badge = document.getElementById('appSvcArmStatusBadge');
       const clearBtn = document.getElementById('btnAppSvcArmClear');
       if (badge) {
-        if (this.hasArmConnection) {
+        if (this.armAuthExpired && this.hasArmConnection) {
+          badge.className = 'badge badge-failed';
+          badge.textContent = 'ARM Token Expired (401) — Reconnect';
+        } else if (this.hasArmConnection) {
           badge.className = 'badge badge-succeeded';
           badge.textContent = 'Azure ARM + Monitor Connected';
         } else {
@@ -661,6 +690,8 @@
 
       if (armToken && global.AzdoSecurity?.AzureMonitorAuth) {
         global.AzdoSecurity.AzureMonitorAuth.setArmToken(armToken);
+        this.armAuthExpired = false;
+        this.lastArmError = '';
         if (armInput) armInput.value = '';
       }
       if (aiAppId && aiKey && global.AzdoSecurity?.AzureMonitorAuth) {
@@ -677,6 +708,8 @@
 
     clearArmSession() {
       global.AzdoSecurity?.AzureMonitorAuth?.clear();
+      this.armAuthExpired = false;
+      this.lastArmError = '';
       this.updateArmAuthStatusBanner();
       global.HubApp?.setStatus('Azure ARM / Monitor credentials cleared from memory.', 'info');
       if (global.HubApp?.cachedProjects?.length) {
@@ -686,11 +719,53 @@
 
     async fetchArmJson(url, armHeader) {
       if (!armHeader) return null;
-      const res = await fetch(url, {
-        headers: { 'Authorization': armHeader, 'Accept': 'application/json' }
-      });
-      if (!res.ok) return null;
-      return res.json();
+      const maxAttempts = 2;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        let res;
+        try {
+          res = await fetch(url, {
+            headers: { 'Authorization': armHeader, 'Accept': 'application/json' }
+          });
+        } catch (netErr) {
+          if (attempt === 0) {
+            await new Promise(r => setTimeout(r, 150));
+            continue;
+          }
+          this.lastArmError = netErr?.message || 'Azure ARM network error.';
+          return null;
+        }
+
+        if (res.ok) {
+          return res.json();
+        }
+
+        if (res.status === 401) {
+          this.armAuthExpired = true;
+          this.lastArmError = 'Azure ARM Bearer token expired or unauthorized (HTTP 401). Please paste a fresh ARM token and click Connect Azure Monitor.';
+          this.updateArmAuthStatusBanner();
+          return null;
+        }
+
+        if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+          if (res.status === 429) this.armThrottleCount++;
+          if (attempt === 0) {
+            const retryAfter = Number(res.headers?.get?.('Retry-After'));
+            const waitMs = Number.isFinite(retryAfter) && retryAfter > 0
+              ? Math.min(retryAfter * 1000, 2000)
+              : 250;
+            await new Promise(r => setTimeout(r, waitMs));
+            continue;
+          }
+          this.lastArmError = `Azure ARM endpoint returned HTTP ${res.status}.`;
+          return null;
+        }
+
+        if (res.status === 403) {
+          this.lastArmError = 'Azure ARM access denied (HTTP 403) on one or more subscription resources.';
+        }
+        return null;
+      }
+      return null;
     },
 
     async fetchArmPaginated(startUrl, armHeader, maxPages = 15) {
@@ -712,6 +787,9 @@
       const adoAuth = global.AzdoSecurity?.getAuthHeader?.() || '';
       if (!cleanOrg || !adoAuth) throw new Error('Authentication session is missing or expired.');
 
+      this.armAuthExpired = false;
+      this.armThrottleCount = 0;
+      this.lastArmError = '';
       this.initEvents();
       this.updateArmAuthStatusBanner();
 
@@ -960,6 +1038,9 @@
 
         this.fetchedScopeKey = nextScopeKey;
         this.applyFiltersAndRender();
+        if (this.armAuthExpired && this.lastArmError) {
+          global.HubApp?.setStatus?.(this.lastArmError, 'warning');
+        }
       } finally {
         overlay?.classList.add('hidden');
       }
@@ -1335,12 +1416,15 @@
     openResourceBlade(r) {
       if (!global.BladeController) return;
       const m = r.metrics || {};
+      const portalUrl = r.azurePortalUrl || (r.armId && String(r.armId).startsWith('/subscriptions/') ? sanitizeUrl(`https://portal.azure.com/#resource${r.armId}`, '') : '');
+      const httpsText = r.httpsOnly === true ? 'Enabled (HTTPS Only)' : (r.httpsOnly === false ? 'Disabled (HTTP Allowed)' : 'Unavailable');
       global.BladeController.openBlade({
         title: r.name,
         subtitle: `${r.project} • ${r.resourceType} • ${r.environment}`,
         breadcrumbProject: r.project,
         breadcrumbResource: `${r.resourceType} Resource`,
         adoUrl: r.url || undefined,
+        azurePortalUrl: portalUrl || undefined,
         rawData: r,
         renderers: {
           overview: () => `
@@ -1353,8 +1437,12 @@
                 <div class="blade-kv-row"><span class="blade-kv-key">Azure Region</span><span class="blade-kv-val">${escapeHtml(r.region)}</span></div>
                 <div class="blade-kv-row"><span class="blade-kv-key">Environment</span><span class="blade-kv-val">${escapeHtml(r.environment)}</span></div>
                 <div class="blade-kv-row"><span class="blade-kv-key">Status</span><span class="blade-kv-val">${escapeHtml(r.status)}</span></div>
+                ${r.resourceType !== 'Database' ? `<div class="blade-kv-row"><span class="blade-kv-key">HTTPS-Only Posture</span><span class="blade-kv-val">${escapeHtml(httpsText)}</span></div>` : ''}
+                ${r.minTlsVersion ? `<div class="blade-kv-row"><span class="blade-kv-key">Minimum TLS Version</span><span class="blade-kv-val">TLS ${escapeHtml(r.minTlsVersion)}</span></div>` : ''}
+                ${r.runtimeStack ? `<div class="blade-kv-row"><span class="blade-kv-key">Runtime Stack</span><span class="blade-kv-val">${escapeHtml(r.runtimeStack)}</span></div>` : ''}
                 ${r.serverName ? `<div class="blade-kv-row"><span class="blade-kv-key">Server Name</span><span class="blade-kv-val">${escapeHtml(r.serverName)}</span></div>` : ''}
                 ${r.hostname ? `<div class="blade-kv-row"><span class="blade-kv-key">Hostname</span><span class="blade-kv-val">${escapeHtml(r.hostname)}</span></div>` : ''}
+                ${portalUrl ? `<div class="blade-kv-row"><span class="blade-kv-key">Azure Portal</span><span class="blade-kv-val"><a href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--azure-blue); font-weight:600;">Open in Azure Portal ↗</a></span></div>` : ''}
                 <div class="blade-kv-row"><span class="blade-kv-key">Discovery Source</span><span class="blade-kv-val">${escapeHtml(r.source)}</span></div>
               </div>
             </div>
@@ -1369,7 +1457,61 @@
                 <div class="blade-kv-row"><span class="blade-kv-key">Average Response Time</span><span class="blade-kv-val">${m.avgResponseTimeMs !== null && m.avgResponseTimeMs !== undefined ? `${m.avgResponseTimeMs} ms` : 'Unavailable'}</span></div>
               </div>
             </div>
-          `
+          `,
+          logs: async () => {
+            const armHeader = global.AzdoSecurity?.AzureMonitorAuth?.getArmAuthHeader?.() || '';
+            const aiCreds = global.AzdoSecurity?.AzureMonitorAuth?.getAppInsightsCredentials?.();
+            const sections = [];
+
+            if (armHeader && r.armId && String(r.armId).startsWith('/subscriptions/') && r.resourceType !== 'Database') {
+              const slotsData = await this.fetchArmJson(`https://management.azure.com${r.armId}/slots?api-version=2023-12-01`, armHeader);
+              const slots = Array.isArray(slotsData?.value) ? slotsData.value : [];
+              sections.push(`
+                <div class="blade-section">
+                  <div class="blade-section-title">Deployment Slots (${slots.length})</div>
+                  ${slots.length ? slots.map(s => {
+                    const slotHost = s.properties?.defaultHostName || '';
+                    return `<div class="blade-kv-row"><span class="blade-kv-key">${escapeHtml(String(s.name || '').split('/').pop())}</span><span class="blade-kv-val">${escapeHtml(s.properties?.state || 'Unknown')}${slotHost ? ` · ${escapeHtml(slotHost)}` : ''}</span></div>`;
+                  }).join('') : '<div style="font-size:12px; color:var(--text-muted);">No deployment slots configured for this App Service.</div>'}
+                </div>
+              `);
+            }
+
+            if (aiCreds?.configured && r.resourceType !== 'Database') {
+              const safeRole = String(r.name || '').replace(/['"\\]/g, '');
+              const kql = `requests | where cloud_RoleName =~ '${safeRole}' and success == false | summarize failures=count(), avgMs=round(avg(duration), 1) by name, resultCode | top 5 by failures desc`;
+              try {
+                const aiRes = await fetch(`https://api.applicationinsights.io/v1/apps/${encodeURIComponent(aiCreds.appId)}/query?query=${encodeURIComponent(kql)}`, {
+                  headers: aiCreds.getHeaders()
+                });
+                if (aiRes.ok) {
+                  const aiJson = await aiRes.json();
+                  const tbl = (aiJson.tables || [])[0];
+                  const cols = (tbl?.columns || []).map(c => c.name);
+                  const rows = tbl?.rows || [];
+                  const nIdx = cols.indexOf('name');
+                  const cIdx = cols.indexOf('resultCode');
+                  const fIdx = cols.indexOf('failures');
+                  const dIdx = cols.indexOf('avgMs');
+                  sections.push(`
+                    <div class="blade-section">
+                      <div class="blade-section-title">Top Failing Operations (Application Insights)</div>
+                      ${rows.length ? `<div class="blade-kv-list">${rows.map(row => `
+                        <div class="blade-kv-row">
+                          <span class="blade-kv-key">${escapeHtml(row[nIdx] || 'Operation')} (${escapeHtml(row[cIdx] || 'Err')})</span>
+                          <span class="blade-kv-val">${Number(row[fIdx] || 0).toLocaleString()} fails · ${Number(row[dIdx] || 0)} ms avg</span>
+                        </div>`).join('')}</div>` : '<div style="font-size:12px; color:var(--text-muted);">No failed requests recorded in Application Insights for this role.</div>'}
+                    </div>
+                  `);
+                }
+              } catch (_) { }
+            }
+
+            if (!sections.length) {
+              return `<div class="blade-section"><div class="blade-section-title">Deployment Slots &amp; Error Diagnostics</div><p style="font-size:12.5px; color:var(--text-muted);">Unavailable — Connect a session ARM token (for deployment slots) or Application Insights App ID &amp; API Key (for failing endpoint traces).</p></div>`;
+            }
+            return sections.join('');
+          }
         }
       });
     },

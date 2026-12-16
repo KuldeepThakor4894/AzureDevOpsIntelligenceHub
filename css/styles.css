@@ -4759,10 +4759,12 @@ body.theme-dark .az-flow-svc-count {
     flex: 0 0 auto;
   }
 
-  #btnThemeToggle.portal-tool-btn {
+  #btnThemeToggle.portal-tool-btn,
+  .portal-icon-tool-btn.portal-tool-btn {
     width: 34px;
     min-width: 34px;
     padding: 0;
+    justify-content: center;
   }
 
   .portal-breadcrumbs,
@@ -4902,5 +4904,61 @@ body.theme-dark .az-flow-svc-count {
 
   .az-chart-box {
     height: 190px !important;
+  }
+}
+
+/* Global Search & Diagnostics UI */
+.search-hit-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--azure-border);
+  border-radius: 6px;
+  background: var(--azure-surface);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.search-hit-item:hover {
+  border-color: var(--azure-blue);
+  background: var(--azure-blue-subtle);
+}
+
+.diagnostics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.diag-metric-box {
+  padding: 10px;
+  border: 1px solid var(--azure-border);
+  border-radius: 6px;
+  background: var(--azure-surface-alt);
+}
+
+.diag-metric-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.diag-metric-val {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-top: 2px;
+}
+
+@media (max-width: 640px) {
+  .diagnostics-grid {
+    grid-template-columns: 1fr 1fr;
   }
 }

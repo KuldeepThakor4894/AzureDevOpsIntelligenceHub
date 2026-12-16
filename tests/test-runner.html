@@ -178,7 +178,7 @@
     </div>
     <div id="bladeBackdrop"></div>
     <aside id="azureBladePanel">
-      <button id="btnBladeClose"></button><button id="btnBladeOpenAdo"></button><button id="btnBladeCopyJson"></button>
+      <button id="btnBladeClose"></button><button id="btnBladeOpenAdo"></button><button id="btnBladeOpenAzurePortal" class="hidden"></button><button id="btnBladeCopyJson"></button>
       <div id="bladeTitle"></div><div id="bladeSubtitle"></div><div id="bladeTitleIcon"></div>
       <div id="bladeCrumbProject"></div><div id="bladeCrumbCategory"></div>
       <div id="bladeWatermarkBg"></div>
@@ -190,6 +190,13 @@
       </div>
       <div id="bladeBody"></div>
     </aside>
+    <button id="btnGlobalSearch" class="hidden"></button>
+    <button id="btnOpenDiagnostics"></button>
+    <select id="execScopeSelect"><option value="project">Selected Project</option><option value="org">Organization-Wide</option></select>
+    <select id="autoRefreshSelect"><option value="0">Off</option><option value="300000">5m</option></select>
+    <div id="globalSearchModal" class="hidden"><input id="globalSearchInput" /><div id="globalSearchResults"></div><button id="btnGlobalSearchClose"></button></div>
+    <div id="diagnosticsModal" class="hidden"><div id="diagnosticsSummaryBody"></div><button id="btnResetDiagnostics"></button><button id="btnExportDiagnostics"></button><button id="btnDiagnosticsClose"></button></div>
+    <div id="entraPkceConfigGroup" class="hidden"><input id="entraTenantId" value="organizations" /><input id="entraClientId" /><button id="btnGenerateEntraPkce"></button><div id="entraPkceResult" class="hidden"></div></div>
     </div>
   </div>
 
@@ -263,6 +270,7 @@
   <script src="./phase7.enterprise.test.js"></script>
   <script src="./phase8.marketplace.test.js"></script>
   <script src="./phase9.appservices.test.js"></script>
+  <script src="./phase10.enhancements.test.js"></script>
   <script>
     window.addEventListener('load', () => {
       setTimeout(() => window.TestRunner.runAll(), 150);

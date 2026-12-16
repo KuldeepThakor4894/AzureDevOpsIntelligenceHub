@@ -57,6 +57,18 @@ window.BladeController = {
         window.open(url, '_blank', 'noopener,noreferrer');
       }
     });
+
+    // Open in Azure Portal (for ARM resources / App Services / Databases)
+    document.getElementById('btnBladeOpenAzurePortal')?.addEventListener('click', () => {
+      if (this.currentData?.azurePortalUrl) {
+        const safeUrl = window.AzdoSecurity
+          ? window.AzdoSecurity.sanitizeUrl(this.currentData.azurePortalUrl, '')
+          : this.currentData.azurePortalUrl;
+        if (safeUrl) {
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        }
+      }
+    });
   },
 
   openBlade(config) {
@@ -66,8 +78,13 @@ window.BladeController = {
     const safeAdoUrl = config.adoUrl && window.AzdoSecurity
       ? window.AzdoSecurity.sanitizeUrl(config.adoUrl, '')
       : config.adoUrl;
-    this.currentData = { ...config, rawData: safeRaw, adoUrl: safeAdoUrl };
+    const safeAzurePortalUrl = config.azurePortalUrl && window.AzdoSecurity
+      ? window.AzdoSecurity.sanitizeUrl(config.azurePortalUrl, '')
+      : config.azurePortalUrl;
+    this.currentData = { ...config, rawData: safeRaw, adoUrl: safeAdoUrl, azurePortalUrl: safeAzurePortalUrl };
     this.tabRenderers = config.renderers || {};
+
+    document.getElementById('btnBladeOpenAzurePortal')?.classList.toggle('hidden', !safeAzurePortalUrl);
 
     const panel = document.getElementById('azureBladePanel');
     const backdrop = document.getElementById('bladeBackdrop');
@@ -181,7 +198,19 @@ window.BladeController = {
     }
 
     if (this.tabRenderers[tabId]) {
-      body.innerHTML = this.tabRenderers[tabId]();
+      const rendered = this.tabRenderers[tabId]();
+      if (rendered && typeof rendered.then === 'function') {
+        body.innerHTML = '<div class="blade-section"><p class="text-muted" style="font-size:12.5px;">Loading diagnostics telemetry...</p></div>';
+        Promise.resolve(rendered).then((html) => {
+          if (this.activeTab === tabId) body.innerHTML = html;
+        }).catch((err) => {
+          if (this.activeTab === tabId) {
+            body.innerHTML = `<div class="blade-section"><p class="text-muted" style="font-size:12.5px;">Unable to load telemetry: ${this.escapeHtml(err?.message || 'Error')}</p></div>`;
+          }
+        });
+      } else {
+        body.innerHTML = rendered;
+      }
     } else {
       body.innerHTML = `
         <div class="blade-section">
@@ -302,6 +331,10 @@ window.HubApp = {
     }
   },
 
+  autoRefreshTimerId: null,
+  autoRefreshIntervalMs: 0,
+  pendingPkceRequest: null,
+
   init() {
     window.PipelinesModule = window.PipelineModule;
     window.WorkItemsModule = window.WorkItemModule;
@@ -360,6 +393,7 @@ window.HubApp = {
       } catch (_) { }
     };
     startExtensionHost();
+    this.handleEntraPkceCallback();
   },
 
   initResponsiveLayout() {
@@ -465,12 +499,21 @@ window.HubApp = {
       }
     });
 
-    // Keyboard activation for accessible role="button" elements & Escape modal close
+    // Keyboard activation for accessible role="button" elements, Ctrl+K Global Search & Escape modal close
     document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
+          e.preventDefault();
+          self.openGlobalSearch();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         document.getElementById('feedbackModal')?.classList.add('hidden');
         document.getElementById('dashEditModal')?.classList.add('hidden');
         document.getElementById('validationModal')?.classList.add('hidden');
+        document.getElementById('globalSearchModal')?.classList.add('hidden');
+        document.getElementById('diagnosticsModal')?.classList.add('hidden');
         const menu = document.getElementById('azDashProjectMenu');
         if (menu && !menu.classList.contains('hidden')) {
           menu.classList.add('hidden');
@@ -482,6 +525,21 @@ window.HubApp = {
         e.target.click();
       }
     });
+
+    // Global Search & Client Diagnostics Modals
+    document.getElementById('btnGlobalSearch')?.addEventListener('click', () => self.openGlobalSearch());
+    document.getElementById('btnGlobalSearchClose')?.addEventListener('click', () => document.getElementById('globalSearchModal')?.classList.add('hidden'));
+    document.getElementById('globalSearchInput')?.addEventListener('input', (e) => self.renderGlobalSearchResults(e.target.value));
+
+    document.getElementById('btnOpenDiagnostics')?.addEventListener('click', () => self.openDiagnosticsModal());
+    document.getElementById('btnDiagnosticsClose')?.addEventListener('click', () => document.getElementById('diagnosticsModal')?.classList.add('hidden'));
+    document.getElementById('btnResetDiagnostics')?.addEventListener('click', () => {
+      window.AzdoEnterpriseClient?.resetTelemetry?.();
+      if (window.AppServicesModule) window.AppServicesModule.armThrottleCount = 0;
+      self.renderDiagnosticsSummary();
+    });
+    document.getElementById('btnExportDiagnostics')?.addEventListener('click', () => self.exportDiagnosticsJson());
+    document.getElementById('btnGenerateEntraPkce')?.addEventListener('click', () => self.generateEntraPkceUrl());
 
     // Step Navigation
     document.getElementById('btnStartWizard')?.addEventListener('click', () => self.goToScreen(2));
@@ -498,10 +556,20 @@ window.HubApp = {
     document.getElementById('authModeSelect')?.addEventListener('change', (e) => {
       const patInput = document.getElementById('targetPat');
       const patLabel = document.getElementById('targetPatLabel');
-      if (e.target.value === 'bearer') {
+      const patGroup = document.getElementById('targetPatGroup');
+      const pkceGroup = document.getElementById('entraPkceConfigGroup');
+      const mode = e.target.value;
+      pkceGroup?.classList.toggle('hidden', mode !== 'pkce');
+      if (mode === 'bearer') {
+        patGroup?.classList.remove('hidden');
         if (patLabel) patLabel.innerHTML = '3. Microsoft Entra ID Bearer Token <span class="req">*</span>';
         if (patInput) patInput.placeholder = 'Paste Entra ID OAuth2 access token (499b84ac-1321-427f-aa17-267ca6975798)';
+      } else if (mode === 'pkce') {
+        patGroup?.classList.remove('hidden');
+        if (patLabel) patLabel.innerHTML = '3. Resulting Entra ID Bearer Token <span class="req">*</span>';
+        if (patInput) patInput.placeholder = 'After Entra PKCE authorization code exchange, paste Bearer access token here';
       } else {
+        patGroup?.classList.remove('hidden');
         if (patLabel) patLabel.innerHTML = '3. Personal Access Token (PAT) <span class="req">*</span>';
         if (patInput) patInput.placeholder = 'Enter session-only PAT (never saved to localStorage)';
       }
@@ -551,11 +619,26 @@ window.HubApp = {
     document.getElementById('btnRefreshActivity')?.addEventListener('click', () => self.execActivityFetch());
     document.getElementById('btnRefreshWorkItems')?.addEventListener('click', () => self.execWorkItemsFetch());
     document.getElementById('btnRefreshExecutive')?.addEventListener('click', () => self.execExecutiveFetch());
+    document.getElementById('execScopeSelect')?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      if (val === 'org') {
+        self.execExecutiveFetch();
+      } else if (val && val !== 'project') {
+        const topSelect = document.getElementById('projectSelect');
+        if (topSelect && topSelect.value !== val) {
+          topSelect.value = val;
+          self.handleProjectSelect();
+        } else {
+          self.execExecutiveFetch();
+        }
+      }
+    });
     document.getElementById('btnExportExecXlsx')?.addEventListener('click', () => window.ExecutiveModule?.exportExecutiveExcel());
     document.getElementById('execDaysSelect')?.addEventListener('change', (e) => {
       document.getElementById('execCustomRangeGroup')?.classList.toggle('hidden', e.target.value !== 'custom');
     });
     document.getElementById('btnRefreshDevSecOps')?.addEventListener('click', () => self.execDevSecOpsFetch());
+    document.getElementById('btnExportDevSecOpsXlsx')?.addEventListener('click', () => window.DevSecOpsModule?.exportDevSecOpsExcel?.());
     document.getElementById('secSearchInput')?.addEventListener('input', (e) => window.DevSecOpsModule?.filterAndRender(e.target.value));
     document.getElementById('secSeverityFilter')?.addEventListener('change', (e) => {
       if (window.DevSecOpsModule) {
@@ -633,13 +716,11 @@ window.HubApp = {
     document.getElementById('btnMoreServiceConnections')?.addEventListener('click', () => window.ServiceConnectionModule?.render(true));
 
     // Quick Action Bar Buttons in Card Header
+    document.getElementById('autoRefreshSelect')?.addEventListener('change', (e) => {
+      self.configureAutoRefresh(Number(e.target.value) || 0);
+    });
     document.getElementById('btnQuickInspect')?.addEventListener('click', () => {
-      window.AzdoEnterpriseClient?.invalidateCache(self.getOrg());
-      if (self.currentView === 'pipelines') {
-        self.execPipelineFetch();
-      } else {
-        self.triggerActiveInspect();
-      }
+      self.refreshActiveView();
     });
     document.getElementById('btnOpenAdoPortal')?.addEventListener('click', () => {
       const org = self.getOrg();
@@ -749,9 +830,13 @@ window.HubApp = {
     const isStep3 = stepNumber === 3;
     document.getElementById('portalSidebar')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnToggleSidebar')?.classList.toggle('hidden', !isStep3);
+    document.getElementById('btnGlobalSearch')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnSwitchOrg')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnLogout')?.classList.toggle('hidden', !isStep3);
     document.getElementById('suiteEnvBadge')?.classList.toggle('hidden', !isStep3);
+    if (!isStep3) {
+      this.configureAutoRefresh(0);
+    }
     if (isStep3) {
       this.syncResponsiveSidebar(true);
     }
@@ -818,9 +903,324 @@ window.HubApp = {
       window.AzdoSecurity.AuthManager.clearSession('logout');
     }
     this.clearAuthInputs();
+    this.configureAutoRefresh(0);
 
     // Redirect to main home page (Azure DevOps Intelligence Hub landing page - Screen 1)
     this.goToScreen(1);
+  },
+
+  refreshActiveView() {
+    window.AzdoEnterpriseClient?.invalidateCache(this.getOrg());
+    if (this.currentView === 'pipelines') {
+      return this.execPipelineFetch();
+    }
+    return this.triggerActiveInspect();
+  },
+
+  configureAutoRefresh(intervalMs) {
+    if (this.autoRefreshTimerId) {
+      clearInterval(this.autoRefreshTimerId);
+      this.autoRefreshTimerId = null;
+    }
+    const cleanMs = Number(intervalMs) || 0;
+    this.autoRefreshIntervalMs = cleanMs;
+    const sel = document.getElementById('autoRefreshSelect');
+    if (sel && sel.value !== String(cleanMs)) {
+      sel.value = String(cleanMs);
+    }
+    if (cleanMs >= 60000 && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
+      this.autoRefreshTimerId = setInterval(() => {
+        if (window.AzdoSecurity?.AuthManager?.isAuthenticated?.() && !document.hidden) {
+          this.refreshActiveView();
+        }
+      }, cleanMs);
+      this.setStatus(`Auto-refresh enabled (every ${Math.round(cleanMs / 60000)} minutes).`, 'info');
+    }
+  },
+
+  openGlobalSearch() {
+    const modal = document.getElementById('globalSearchModal');
+    const input = document.getElementById('globalSearchInput');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    if (input) {
+      input.value = '';
+      this.renderGlobalSearchResults('');
+      input.focus();
+    }
+  },
+
+  renderGlobalSearchResults(query) {
+    const container = document.getElementById('globalSearchResults');
+    if (!container) return;
+    const q = String(query || '').trim().toLowerCase();
+    const entries = [];
+
+    (this.cachedProjects || []).forEach(p => {
+      entries.push({
+        label: p.name,
+        category: 'Project',
+        meta: 'Switch active project',
+        action: () => {
+          const sel = document.getElementById('projectSelect');
+          if (sel) {
+            sel.value = p.name;
+            this.handleProjectSelect();
+          }
+        }
+      });
+    });
+
+    (window.AppServicesModule?.allResources || []).forEach(r => {
+      entries.push({
+        label: r.name,
+        category: r.resourceType || 'App Service',
+        meta: `${r.project} · ${r.environment} · ${r.region}`,
+        action: () => {
+          this.switchView('appservices', false);
+          window.AppServicesModule?.openResourceBlade?.(r);
+        }
+      });
+    });
+
+    (this.cachedRepos || []).forEach(repo => {
+      entries.push({
+        label: repo.name,
+        category: 'Repository',
+        meta: repo.defaultBranch || 'Git repository',
+        action: () => this.switchView('repositories', false)
+      });
+    });
+
+    (window.PipelineModule?.runs || []).slice(0, 60).forEach(run => {
+      const defName = run.definition?.name || run.pipeline?.name || 'Pipeline';
+      const num = run.buildNumber || run.name || `#${run.id || ''}`;
+      entries.push({
+        label: `${defName} (${num})`,
+        category: 'Pipeline Run',
+        meta: `${run.result || run.status || 'Run'}`,
+        action: () => this.switchView('pipelines', false)
+      });
+    });
+
+    (window.WorkItemModule?.items || []).slice(0, 80).forEach(wi => {
+      entries.push({
+        label: `#${wi.id} ${wi.title || ''}`,
+        category: wi.type || 'Work Item',
+        meta: `${wi.state || ''} ${wi.assignedTo ? '· ' + wi.assignedTo : ''}`,
+        action: () => this.switchView('workitems', false)
+      });
+    });
+
+    const filtered = q
+      ? entries.filter(item =>
+          item.label.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          item.meta.toLowerCase().includes(q)
+        )
+      : entries;
+
+    const top = filtered.slice(0, 20);
+    if (!top.length) {
+      container.innerHTML = `<div style="font-size:12px; color:var(--text-muted); padding:8px;">No matching loaded items for "${this.escapeHtml(query)}". Load the relevant module first or refine your query.</div>`;
+      return;
+    }
+
+    container.innerHTML = top.map((item, idx) => `
+      <button type="button" class="search-hit-item" data-search-idx="${idx}">
+        <div style="min-width:0;">
+          <div style="font-size:13px; font-weight:600; color:var(--text-main); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${this.escapeHtml(item.label)}</div>
+          <div style="font-size:11px; color:var(--text-muted);">${this.escapeHtml(item.meta)}</div>
+        </div>
+        <span class="badge badge-blue" style="flex-shrink:0;">${this.escapeHtml(item.category)}</span>
+      </button>
+    `).join('');
+
+    container.querySelectorAll('[data-search-idx]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-search-idx'));
+        document.getElementById('globalSearchModal')?.classList.add('hidden');
+        top[idx]?.action?.();
+      });
+    });
+  },
+
+  buildDiagnosticsPayload() {
+    const telemetry = window.AzdoEnterpriseClient?.getTelemetry?.() || {
+      totalRequests: 0, cacheHits: 0, cacheMisses: 0, throttled429Count: 0, retryCount: 0, errorCount: 0, avgLatencyMs: 0, cacheSize: 0, inFlight: 0, recentErrors: []
+    };
+    const session = window.AzdoSecurity?.AuthManager?.getSessionInfo?.() || { authenticated: false, org: '', authType: 'none' };
+    const auditLog = window.AzdoSecurity?.AuthManager?.getAuditLog?.() || [];
+    const payload = {
+      generatedAt: new Date().toISOString(),
+      session: {
+        authenticated: !!session.authenticated,
+        org: session.org || 'Disconnected',
+        authType: session.authType || 'none',
+        isOrgAdmin: !!this.isOrgAdmin,
+        authorizedProjectCount: (this.cachedProjects || []).length
+      },
+      armConnection: {
+        armConnected: !!window.AzdoSecurity?.AzureMonitorAuth?.isArmAuthenticated?.(),
+        armAuthExpired: !!window.AppServicesModule?.armAuthExpired,
+        armThrottleCount: Number(window.AppServicesModule?.armThrottleCount || 0)
+      },
+      enterpriseClient: telemetry,
+      recentAuditEvents: auditLog.slice(-15)
+    };
+    return window.AzdoSecurity?.redactSensitiveObject ? window.AzdoSecurity.redactSensitiveObject(payload) : payload;
+  },
+
+  renderDiagnosticsSummary() {
+    const body = document.getElementById('diagnosticsSummaryBody');
+    if (!body) return;
+    const diag = this.buildDiagnosticsPayload();
+    const ec = diag.enterpriseClient || {};
+    const hitRate = (ec.cacheHits + ec.cacheMisses) > 0
+      ? `${Math.round((ec.cacheHits / (ec.cacheHits + ec.cacheMisses)) * 100)}%`
+      : '0%';
+    const armLabel = diag.armConnection.armAuthExpired
+      ? 'Expired (401)'
+      : (diag.armConnection.armConnected ? 'Connected' : 'Not Connected');
+    const auditRows = (diag.recentAuditEvents || []).slice().reverse().slice(0, 6);
+
+    body.innerHTML = `
+      <div class="diagnostics-grid">
+        <div class="diag-metric-box"><div class="diag-metric-label">API Requests</div><div class="diag-metric-val">${Number(ec.totalRequests || 0).toLocaleString()}</div></div>
+        <div class="diag-metric-box"><div class="diag-metric-label">Avg Latency</div><div class="diag-metric-val">${Number(ec.avgLatencyMs || 0)} ms</div></div>
+        <div class="diag-metric-box"><div class="diag-metric-label">Cache Hit Rate</div><div class="diag-metric-val">${this.escapeHtml(hitRate)} (${Number(ec.cacheSize || 0)})</div></div>
+        <div class="diag-metric-box"><div class="diag-metric-label">HTTP 429 Throttles</div><div class="diag-metric-val">${Number((ec.throttled429Count || 0) + (diag.armConnection.armThrottleCount || 0))}</div></div>
+        <div class="diag-metric-box"><div class="diag-metric-label">Auto Retries</div><div class="diag-metric-val">${Number(ec.retryCount || 0)}</div></div>
+        <div class="diag-metric-box"><div class="diag-metric-label">ARM Session</div><div class="diag-metric-val" style="font-size:13px;">${this.escapeHtml(armLabel)}</div></div>
+      </div>
+      <div style="font-size:12px; color:var(--text-muted); margin-bottom:8px;">
+        <strong>Org:</strong> ${this.escapeHtml(diag.session.org)} &nbsp;|&nbsp;
+        <strong>Auth Mode:</strong> ${this.escapeHtml(diag.session.authType)} &nbsp;|&nbsp;
+        <strong>Errors Logged:</strong> ${Number(ec.errorCount || 0)}
+      </div>
+      <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Recent Audit Events (${auditRows.length})</div>
+      <div style="max-height:140px; overflow-y:auto; border:1px solid var(--azure-border); border-radius:6px; padding:8px; background:var(--azure-surface-alt); font-family:Consolas, monospace; font-size:11px;">
+        ${auditRows.length ? auditRows.map(ev => `<div>${this.escapeHtml(ev.ts || '')} — ${this.escapeHtml(ev.action || '')} (${this.escapeHtml(ev.org || '-')})</div>`).join('') : '<span style="color:var(--text-muted);">No security audit events recorded yet.</span>'}
+      </div>
+    `;
+  },
+
+  openDiagnosticsModal() {
+    this.renderDiagnosticsSummary();
+    document.getElementById('diagnosticsModal')?.classList.remove('hidden');
+  },
+
+  exportDiagnosticsJson() {
+    const payload = this.buildDiagnosticsPayload();
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `azdo-hub-diagnostics-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { document.body.removeChild(a); URL.revokeObjectURL(a.href); }, 100);
+    this.setStatus('Redacted diagnostics report exported.', 'success');
+  },
+
+  async generateEntraPkceUrl() {
+    const outEl = document.getElementById('entraPkceResult');
+    const clientId = (document.getElementById('entraClientId')?.value || '').trim();
+    const tenantId = (document.getElementById('entraTenantId')?.value || 'organizations').trim() || 'organizations';
+    const redirectUri = `${window.location.origin}${window.location.pathname}`;
+    if (!clientId) {
+      return this.showModal('Enter your Microsoft Entra ID App Registration Client (Application) ID first.');
+    }
+    try {
+      const req = await window.AzdoSecurity.AuthManager.buildEntraPkceAuthRequest({ tenantId, clientId, redirectUri });
+      const tx = { codeVerifier: req.codeVerifier, state: req.state, tenantId, clientId, redirectUri, createdAt: Date.now() };
+      this.pendingPkceRequest = tx;
+      try {
+        // Ephemeral PKCE transaction only (non-secret verifier + CSRF state; expires in 10 min and is scrubbed on return)
+        sessionStorage.setItem('azdo_entra_pkce_tx', JSON.stringify(tx));
+      } catch (_) { }
+      const safeUrl = window.AzdoSecurity.sanitizeUrl(req.authorizeUrl, '');
+      if (outEl && safeUrl) {
+        outEl.innerHTML = `<div style="margin-bottom:4px; color:var(--azure-green-text); font-weight:600;">PKCE S256 Authorization URL Ready (state: ${this.escapeHtml(req.state)}):</div><a href="${this.escapeHtml(safeUrl)}" rel="noopener noreferrer" style="color:var(--azure-blue); font-weight:600;">Launch Microsoft Entra ID Sign-In →</a>`;
+        outEl.classList.remove('hidden');
+      }
+    } catch (e) {
+      this.showModal(`PKCE Error: ${e.message}`);
+    }
+  },
+
+  async handleEntraPkceCallback(searchStr = null) {
+    const rawSearch = searchStr !== null ? String(searchStr) : (window.location.search || '');
+    if (!rawSearch) return false;
+    const qs = new URLSearchParams(rawSearch);
+    const code = qs.get('code');
+    const state = qs.get('state');
+    if (!code || !state) return false;
+
+    // Immediately scrub OAuth authorization code & state from URL bar / browser history
+    try {
+      const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+      window.history?.replaceState?.({}, document.title, cleanUrl);
+    } catch (_) { }
+
+    let tx = (this.pendingPkceRequest && this.pendingPkceRequest.state === state) ? this.pendingPkceRequest : null;
+    if (!tx) {
+      try {
+        const rawTx = sessionStorage.getItem('azdo_entra_pkce_tx');
+        if (rawTx) tx = JSON.parse(rawTx);
+      } catch (_) { }
+    }
+    try { sessionStorage.removeItem('azdo_entra_pkce_tx'); } catch (_) { }
+    this.pendingPkceRequest = null;
+
+    if (!tx || tx.state !== state || (Date.now() - Number(tx.createdAt || 0)) > 10 * 60 * 1000) {
+      this.showModal('Entra ID PKCE login state was invalid or expired. Please restart sign-in.');
+      return false;
+    }
+
+    try {
+      const tokenUrl = `https://login.microsoftonline.com/${encodeURIComponent(tx.tenantId || 'organizations')}/oauth2/v2.0/token`;
+      const formBody = new URLSearchParams({
+        client_id: tx.clientId,
+        grant_type: 'authorization_code',
+        code,
+        redirect_uri: tx.redirectUri || `${window.location.origin}${window.location.pathname}`,
+        code_verifier: tx.codeVerifier
+      });
+      const res = await fetch(tokenUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: formBody.toString()
+      });
+      if (!res.ok) {
+        this.goToScreen(2);
+        this.showModal(`Entra ID token exchange returned HTTP ${res.status}. Ensure your Entra App Registration platform is configured as Single-Page Application (SPA) with this Redirect URI, or paste the Bearer token directly.`);
+        return false;
+      }
+      const tokenJson = await res.json();
+      const accessToken = String(tokenJson?.access_token || '').trim();
+      if (!accessToken) {
+        this.showModal('Entra ID token exchange response did not contain an access_token.');
+        return false;
+      }
+
+      this.goToScreen(2);
+      const authSelect = document.getElementById('authModeSelect');
+      if (authSelect) authSelect.value = 'bearer';
+      const patInput = document.getElementById('targetPat');
+      if (patInput) patInput.value = accessToken;
+
+      const orgSlug = document.getElementById('targetOrg')?.value?.trim();
+      if (orgSlug) {
+        await this.connectAndGoToStep3();
+      } else {
+        this.setStatus('Entra ID Bearer token acquired cleanly in memory. Enter your Organization Name and click Connect Workspace.', 'success');
+      }
+      return true;
+    } catch (err) {
+      this.goToScreen(2);
+      this.showModal(`Entra ID PKCE callback error: ${err?.message || 'Network/CORS blocked'}`);
+      return false;
+    }
   },
 
   switchOrg() {
@@ -1172,8 +1572,7 @@ window.HubApp = {
       widgetSprintBurndown: true,
       widgetCumulativeFlow: true,
       widgetOpenPrTable: true,
-      widgetRecentActivity: true,
-      widgetServiceHits: true
+      widgetRecentActivity: true
     };
   },
 
@@ -1841,6 +2240,17 @@ window.HubApp = {
         el.value = currentVal;
       }
     });
+
+    const execScope = document.getElementById('execScopeSelect');
+    if (execScope) {
+      const projects = (this.cachedProjects || []).map(p => p.name).filter(Boolean);
+      if (projects.length > 0) {
+        execScope.innerHTML =
+          projects.map(p => `<option value="${this.escapeHtml(p)}">${this.escapeHtml(p)}</option>`).join('') +
+          '<option value="org">All Authorized Projects (Organization-Wide)</option>';
+        execScope.value = (currentVal && projects.includes(currentVal)) ? currentVal : projects[0];
+      }
+    }
   },
 
   async handleProjectSelect() {
@@ -1912,9 +2322,13 @@ window.HubApp = {
     // Switch view without force reloading other modules
     this.switchView(this.currentView, false);
 
-    // If currently on Dashboard view, immediately load the dashboard overview for the selected project
+    // If currently on Dashboard, Executive, or DevSecOps view, immediately refresh for the newly selected project
     if (this.currentView === 'dashboard') {
       await this.execDashboardFetch();
+    } else if (this.currentView === 'executive') {
+      await this.execExecutiveFetch();
+    } else if (this.currentView === 'devsecops') {
+      await this.execDevSecOpsFetch();
     }
   },
 
@@ -2188,6 +2602,25 @@ window.HubApp = {
       }
     }
 
+    // Auto-load Executive Insights on first visit or when active project differs
+    if (viewKey === 'executive' && (project || this.cachedProjects?.length) && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
+      const execScopeVal = document.getElementById('execScopeSelect')?.value || 'project';
+      const lastRep = window.ExecutiveModule?.lastReport;
+      const expectedScope = execScopeVal === 'org' ? 'org' : 'project';
+      const loadedProj = lastRep?.projects?.[0]?.project || '';
+      if (!lastRep || lastRep.scope !== expectedScope || (expectedScope === 'project' && project && loadedProj !== project)) {
+        this.execExecutiveFetch();
+      }
+    }
+
+    // Auto-load DevSecOps posture on first visit or when active project differs
+    if (viewKey === 'devsecops' && project && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
+      const loadedSecProj = window.DevSecOpsModule?.lastSummary?.project || '';
+      if (loadedSecProj !== project) {
+        this.execDevSecOpsFetch();
+      }
+    }
+
     // Bind and auto-load App Services view when user navigates to it
     if (viewKey === 'appservices') {
       const appSvcMod = window.AppServicesModule;
@@ -2439,8 +2872,11 @@ window.HubApp = {
   },
 
   async execExecutiveFetch() {
-    const scope = document.getElementById('execScopeSelect')?.value || 'project';
-    const project = scope === 'org' ? (document.getElementById('projectSelect')?.value || this.cachedProjects[0]?.name || '') : this.validateProjectSelection();
+    const rawScope = document.getElementById('execScopeSelect')?.value || 'project';
+    const scope = rawScope === 'org' ? 'org' : 'project';
+    const project = scope === 'org'
+      ? (document.getElementById('projectSelect')?.value || this.cachedProjects[0]?.name || '')
+      : (rawScope !== 'project' && rawScope ? rawScope : this.validateProjectSelection());
     if (!project && scope !== 'org') return;
     const daysVal = document.getElementById('execDaysSelect')?.value || '30';
     const customFrom = daysVal === 'custom' ? (document.getElementById('execDateFrom')?.value || null) : null;

@@ -55,6 +55,27 @@
         <span id="suiteConnectionText">Ready</span>
       </div>
 
+      <!-- Global Quick Search (Ctrl+K) -->
+      <button type="button" id="btnGlobalSearch" class="portal-tool-btn portal-icon-tool-btn hidden"
+        title="Quick Search Across Projects, Repos, Pipelines &amp; App Services (Ctrl+K)"
+        aria-label="Quick Search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <span class="btn-label-desktop">Search</span>
+      </button>
+
+      <!-- API Diagnostics & Audit Drawer -->
+      <button type="button" id="btnOpenDiagnostics" class="portal-tool-btn portal-icon-tool-btn"
+        title="API Telemetry, Rate Limits &amp; Audit Diagnostics"
+        aria-label="Open Diagnostics">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+        <span class="btn-label-desktop">Diagnostics</span>
+      </button>
+
       <!-- Theme Switcher (Moon / Sun) -->
       <button type="button" id="btnThemeToggle" class="portal-tool-btn" title="Toggle Dark / Light Theme"
         aria-label="Toggle Dark or Light Theme">
@@ -391,14 +412,30 @@
               <select id="authModeSelect" class="portal-select" style="width:100%;">
                 <option value="pat">Personal Access Token (In-Memory Session)</option>
                 <option value="bearer">Microsoft Entra ID OAuth Bearer Token</option>
+                <option value="pkce">Microsoft Entra ID Interactive PKCE (App Registration)</option>
               </select>
             </div>
 
-            <div class="form-group" style="grid-column: 1 / -1;">
+            <div class="form-group" id="targetPatGroup" style="grid-column: 1 / -1;">
               <label for="targetPat" id="targetPatLabel">3. Access Credential (PAT or Entra ID Bearer Token) <span
                   class="req">*</span></label>
               <input type="password" id="targetPat" autocomplete="off" spellcheck="false"
                 placeholder="Enter session credential (never saved to localStorage)">
+            </div>
+
+            <div class="form-group hidden" id="entraPkceConfigGroup" style="grid-column: 1 / -1; border:1px solid var(--azure-border); border-radius:6px; padding:12px; background:var(--azure-surface-alt);">
+              <div style="font-size:12px; font-weight:600; color:var(--text-main); margin-bottom:8px;">Microsoft Entra ID OAuth 2.0 PKCE Configuration</div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <input type="text" id="entraTenantId" autocomplete="off" spellcheck="false"
+                  placeholder="Tenant ID or 'organizations' (default)" value="organizations">
+                <input type="text" id="entraClientId" autocomplete="off" spellcheck="false"
+                  placeholder="Entra App Registration Client (Application) ID">
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap;">
+                <button type="button" id="btnGenerateEntraPkce" class="btn-secondary" style="font-size:12px;">Generate Entra PKCE Sign-In URL</button>
+                <span style="font-size:11px; color:var(--text-muted);">Scope: Azure DevOps (`499b84ac-.../user_impersonation`)</span>
+              </div>
+              <div id="entraPkceResult" class="hidden" style="margin-top:8px; font-size:11.5px; word-break:break-all;"></div>
             </div>
           </div>
 
@@ -499,6 +536,12 @@
             </div>
 
             <div class="card-quick-actions">
+              <select id="autoRefreshSelect" class="card-action-btn" aria-label="Auto-Refresh Interval"
+                title="Automatic refresh for active view">
+                <option value="0">Auto-Refresh: Off</option>
+                <option value="300000">Auto-Refresh: 5m</option>
+                <option value="900000">Auto-Refresh: 15m</option>
+              </select>
               <button type="button" id="btnQuickInspect" class="card-action-btn" title="Refresh / Inspect active view">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polyline points="23 4 23 10 17 10"></polyline>
@@ -1286,78 +1329,6 @@
                     </div>
                   </div>
 
-                </div>
-
-                <!-- 5. Project-Wise App Services Hit Flow Chart & Details -->
-                <div class="az-widget-grid" style="margin-top:16px;">
-                  <div class="az-widget-card az-widget-col-12" id="widgetServiceHits">
-                    <div class="az-widget-header">
-                      <div>
-                        <div class="az-widget-title">
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                            stroke-width="2" style="margin-right:5px; vertical-align:text-bottom;">
-                            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-                          </svg>
-                          <span>App Services Hit Flow &amp; Project-Wise Status</span>
-                        </div>
-                        <div class="az-widget-subtitle">Live request flow from App launch through individual Azure
-                          DevOps App Services per project</div>
-                      </div>
-                      <div class="az-widget-header-tools"
-                        style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                        <select id="dashServiceHitsScopeSelect" class="az-dash-select-sm"
-                          title="Select Project Scope for Service Hits">
-                          <option value="project" selected>Selected Project</option>
-                          <option value="all">All Visited Projects</option>
-                        </select>
-                        <span class="az-badge-health" id="dashServiceHitsTotalBadge">App Opens: 0 · 0 Hits</span>
-                        <button type="button" class="az-btn-action" id="btnDashOpenAppServices"
-                          style="padding:4px 8px; font-size:11px;">App Services &amp; DBs →</button>
-                      </div>
-                    </div>
-
-                    <!-- Interactive Service Hit Flow Diagram -->
-                    <div id="azDashServiceFlowContainer" class="az-service-flow-root">
-                      <div class="az-empty-dash-state" style="padding:18px 0;">
-                        <div style="font-size:12px; color:var(--text-muted);">Select a project to inspect live App
-                          Service request flow.</div>
-                      </div>
-                    </div>
-
-                    <!-- Individual Service Distribution Chart & Project-Wise Summary Table -->
-                    <div class="az-widget-grid" style="margin-top:14px;">
-                      <div class="az-widget-col-6" style="min-width:0;">
-                        <div style="font-size:12px; font-weight:700; color:var(--text-main); margin-bottom:8px;">Hits by
-                          Individual App Service</div>
-                        <div class="az-chart-box" style="height:210px; position:relative;">
-                          <canvas id="azDashServiceHitsCanvas"></canvas>
-                        </div>
-                      </div>
-                      <div class="az-widget-col-6" style="min-width:0;">
-                        <div style="font-size:12px; font-weight:700; color:var(--text-main); margin-bottom:8px;">
-                          Project-Wise Service Hit Breakdown</div>
-                        <div class="az-dash-table-wrapper" style="max-height:210px; overflow-y:auto;">
-                          <table class="portal-table" id="azDashServiceHitsTable">
-                            <thead>
-                              <tr>
-                                <th>PROJECT</th>
-                                <th>API HITS</th>
-                                <th>CACHED</th>
-                                <th>TOP APP SERVICE</th>
-                                <th>LAST HIT</th>
-                              </tr>
-                            </thead>
-                            <tbody id="azDashServiceHitsTableBody">
-                              <tr>
-                                <td colspan="5" style="text-align:center; padding:18px; color:var(--text-muted);">No
-                                  project hits recorded yet.</td>
-                              </tr>
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
                 </div>
 
               </div> <!-- /az-dashboard-wrapper -->
@@ -3940,6 +3911,7 @@
                     <span class="az-last-updated-text" id="secLastUpdatedText">Audited: —</span>
                     <button type="button" id="btnRefreshDevSecOps" class="btn-portal-primary">Run Security
                       Audit</button>
+                    <button type="button" id="btnExportDevSecOpsXlsx" class="mod-btn-action">Export Excel (.xlsx)</button>
                   </div>
                 </div>
 
@@ -4329,13 +4301,55 @@
             class="dash-widget-toggle" value="widgetOpenPrTable" checked> Open Pull Requests</label>
         <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
             class="dash-widget-toggle" value="widgetRecentActivity" checked> Recent Activity</label>
-        <label style="display:flex; align-items:center; gap:6px; cursor:pointer;"><input type="checkbox"
-            class="dash-widget-toggle" value="widgetServiceHits" checked> App Services Hit Flow</label>
       </div>
       <div class="modal-actions">
         <button type="button" id="btnDashEditReset" class="btn-secondary">Reset Defaults</button>
         <button type="button" id="btnDashEditCancel" class="btn-secondary">Cancel</button>
         <button type="button" id="btnDashEditSave" class="btn-portal-primary">Apply Layout</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Cross-View Quick Search Modal -->
+  <div id="globalSearchModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="globalSearchModalTitle">
+    <div class="modal-card" style="max-width:620px; width:100%;">
+      <div class="modal-header">
+        <svg class="modal-icon-svg text-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <h3 id="globalSearchModalTitle">Quick Search Across Hub</h3>
+      </div>
+      <input type="search" id="globalSearchInput" class="portal-text-input" autocomplete="off"
+        placeholder="Search loaded projects, repositories, pipelines, work items, App Services, or DBs..."
+        aria-label="Global Search Input" />
+      <div id="globalSearchResults" style="margin-top:12px; max-height:300px; overflow-y:auto; display:flex; flex-direction:column; gap:6px;">
+        <div style="font-size:12px; color:var(--text-muted); padding:8px;">Type to search across authorized projects and loaded modules.</div>
+      </div>
+      <div class="modal-actions" style="margin-top:14px;">
+        <button type="button" id="btnGlobalSearchClose" class="btn-secondary">Close (Esc)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client API Diagnostics & Audit Modal -->
+  <div id="diagnosticsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true"
+    aria-labelledby="diagnosticsModalTitle">
+    <div class="modal-card" style="max-width:640px; width:100%;">
+      <div class="modal-header">
+        <svg class="modal-icon-svg text-blue" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          aria-hidden="true">
+          <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+        </svg>
+        <h3 id="diagnosticsModalTitle">API Health, Telemetry &amp; Audit Trail</h3>
+      </div>
+      <div id="diagnosticsSummaryBody" style="font-size:12.5px; color:var(--text-main);"></div>
+      <div class="modal-actions" style="margin-top:16px; flex-wrap:wrap;">
+        <button type="button" id="btnResetDiagnostics" class="btn-secondary">Reset Counters</button>
+        <button type="button" id="btnExportDiagnostics" class="btn-secondary">Export Redacted JSON</button>
+        <button type="button" id="btnDiagnosticsClose" class="btn-portal-primary">Close</button>
       </div>
     </div>
   </div>
@@ -4410,6 +4424,14 @@
           <line x1="10" y1="14" x2="21" y2="3"></line>
         </svg>
         Open in Azure DevOps
+      </button>
+      <button type="button" id="btnBladeOpenAzurePortal" class="blade-tool-btn hidden" title="Open Resource in Azure Portal">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+          <polyline points="15 3 21 3 21 9"></polyline>
+          <line x1="10" y1="14" x2="21" y2="3"></line>
+        </svg>
+        Open in Azure Portal
       </button>
       <button type="button" id="btnBladeCopyJson" class="blade-tool-btn" title="Copy Resource JSON">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

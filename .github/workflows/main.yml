@@ -1,4 +1,3 @@
-
 name: AzureDevOpsIntelligenceHub CI
 
 on:
@@ -11,27 +10,38 @@ on:
   workflow_dispatch:
 
 jobs:
-  validate:
-    name: Validate Repository
+  validate-and-test:
+    name: Security Hygiene, Manifest & Headless Edge Suite
     runs-on: windows-latest
 
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
-      - name: Verify Repository Files
+      - name: Static Security & Manifest Compliance Check
         shell: pwsh
         run: |
-          Write-Host "Repository checkout successful"
-          Get-ChildItem
+          $ErrorActionPreference = 'Stop'
+          $badPatterns = Select-String -Path "index.html","js\*.js" -Pattern "localStorage\.(setItem|getItem)\s*\(\s*['""]ado_pat|cdn\.jsdelivr\.net|javascript:void\(0\)" -SimpleMatch:$false
+          if ($badPatterns) {
+            $badPatterns | Format-Table Filename, LineNumber, Line
+            throw "Security gate failed: forbidden pattern detected in source files."
+          }
 
-      - name: Validate Extension Manifest
+          if (-not (Test-Path "vss-extension.json")) {
+            throw "vss-extension.json not found"
+          }
+          $manifest = Get-Content "vss-extension.json" -Raw | ConvertFrom-Json
+          if ($manifest.public -ne $false) {
+            throw "Safety gate failed: vss-extension.json must keep public=false in source control."
+          }
+          if (-not $manifest.scopes -or $manifest.scopes.Count -eq 0) {
+            throw "Manifest must declare explicit least-privilege scopes."
+          }
+          Write-Host "Manifest and static security checks passed."
+
+      - name: Execute Automated Phase 1-10 Headless Edge Test Suite
         shell: pwsh
         run: |
-          if (Test-Path "vss-extension.json") {
-              Get-Content "vss-extension.json" | ConvertFrom-Json | Out-Null
-              Write-Host "Extension manifest is valid JSON"
-          }
-          else {
-              throw "vss-extension.json not found"
-          }
+          $ErrorActionPreference = 'Stop'
+          powershell -ExecutionPolicy Bypass -File .\tests\run-tests.ps1

@@ -1338,7 +1338,7 @@ window.DashboardModule = {
     const badgeEl = document.getElementById('dashServiceHitsTotalBadge');
     const tbody = document.getElementById('azDashServiceHitsTableBody');
     const canvas = document.getElementById('azDashServiceHitsCanvas');
-    if (!tracker) return;
+    if (!tracker || (!flowEl && !badgeEl && !tbody && !canvas)) return;
 
     const scopeMode = document.getElementById('dashServiceHitsScopeSelect')?.value || this.serviceHitsScope || 'project';
     this.serviceHitsScope = scopeMode;

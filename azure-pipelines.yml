@@ -55,7 +55,7 @@ stages:
           - powershell: |
               $ErrorActionPreference = 'Stop'
               powershell -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
-            displayName: 'Execute Automated Phase 1-8 Headless Edge Test Suite'
+            displayName: 'Execute Automated Phase 1-10 Headless Edge Test Suite'
 
   - stage: PackageVSIX
     displayName: '2. Version & Package Extension VSIX'

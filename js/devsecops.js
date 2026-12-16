@@ -607,6 +607,41 @@
         tbody.appendChild(tr);
       });
       this.index += slice.length;
+    },
+
+    exportDevSecOpsExcel() {
+      if (!global.AzdoExport?.downloadXlsx) return;
+      if (!this.lastSummary) {
+        global.HubApp?.setStatus?.('Click "Run Security Audit" first before exporting Excel.', 'warning');
+        return;
+      }
+      const s = this.lastSummary;
+      const summaryHeaders = ['Project', 'Audited At', 'Critical', 'High', 'Medium', 'Low', 'Remediation Rate (%)', 'Branch Policy Compliance (%)'];
+      const summaryRows = [[
+        s.project || '',
+        new Date().toISOString(),
+        s.severityCounts?.critical ?? 0,
+        s.severityCounts?.high ?? 0,
+        s.severityCounts?.medium ?? 0,
+        s.severityCounts?.low ?? 0,
+        s.remediationRatePct ?? 'Unavailable',
+        s.branchCompliancePct ?? 'Unavailable'
+      ]];
+      const findingsHeaders = ['Severity', 'Domain', 'Finding Title', 'Affected Resource', 'Status', 'Source', 'Remediation'];
+      const findingsRows = (this.filteredFindings || this.findings || []).map(f => [
+        String(f.severity || '').toUpperCase(),
+        f.domain || '',
+        f.title || '',
+        f.resource || '',
+        f.state || '',
+        f.source || '',
+        f.remediation || ''
+      ]);
+      const cleanProj = String(s.project || 'Project').replace(/[^a-zA-Z0-9_-]/g, '_');
+      global.AzdoExport.downloadXlsx([
+        { name: 'Security Summary', headers: summaryHeaders, rows: summaryRows },
+        { name: 'Security Findings', headers: findingsHeaders, rows: findingsRows }
+      ], `AzureDevOps_DevSecOps_${cleanProj}_${new Date().toISOString().slice(0, 10)}.xlsx`);
     }
   };
 })(window);
