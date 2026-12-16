@@ -67,7 +67,7 @@
       </button>
 
       <!-- API Diagnostics & Audit Drawer -->
-      <button type="button" id="btnOpenDiagnostics" class="portal-tool-btn portal-icon-tool-btn"
+      <button type="button" id="btnOpenDiagnostics" class="portal-tool-btn portal-icon-tool-btn hidden"
         title="API Telemetry, Rate Limits &amp; Audit Diagnostics"
         aria-label="Open Diagnostics">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -3746,8 +3746,8 @@
                     <div class="mod-control-group">
                       <label for="execScopeSelect" class="mod-control-label">Scope:</label>
                       <select id="execScopeSelect" class="mod-select">
-                        <option value="project" selected>Selected Project</option>
-                        <option value="org">Organization-Wide (Authorized Projects)</option>
+                        <option value="" selected>-- Choose Project / Scope --</option>
+                        <option value="org">All Authorized Projects (Organization-Wide)</option>
                       </select>
                     </div>
                     <div class="mod-control-group">

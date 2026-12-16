@@ -126,11 +126,21 @@
       const pkceHtml = document.getElementById('entraPkceResult').innerHTML;
       t.assert(pkceHtml.includes('login.microsoftonline.com'), 'PKCE generator produces Microsoft Entra authorize link');
 
-      // 4. Auto-Refresh timer schedules and clears cleanly on logout
+      // 4. Diagnostics button hidden on Home/Login screens, visible only after login (Step 3)
+      window.HubApp.goToScreen(1);
+      t.assert(document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Diagnostics button hidden on Home page');
+      window.HubApp.goToScreen(2);
+      t.assert(document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Diagnostics button hidden on Login page');
+      window.AzdoSecurity.AuthManager.setSession({ org: 'contoso-org', token: 'super-secret-pat-value-9999', authType: 'pat' });
+      window.HubApp.goToScreen(3);
+      t.assert(!document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Diagnostics button shown after login on Step 3');
+
+      // 5. Auto-Refresh timer schedules and clears cleanly on logout
       window.HubApp.configureAutoRefresh(300000);
       t.assert(window.HubApp.autoRefreshTimerId !== null, 'Auto-refresh timer starts for valid interval while authenticated');
       window.HubApp.logout();
       t.assertEqual(window.HubApp.autoRefreshTimerId, null, 'Logout cancels active auto-refresh timer cleanly');
+      t.assert(document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Logout hides Diagnostics button again');
     } finally {
       document.getElementById('globalSearchModal')?.classList.add('hidden');
       document.getElementById('diagnosticsModal')?.classList.add('hidden');
@@ -158,13 +168,21 @@
 
     try {
       window.HubApp.cachedProjects = [{ name: 'ABS-Dev' }, { name: 'EDS' }];
-      window.HubApp.currentView = 'dashboard';
+      window.HubApp.currentView = 'executive';
       topSelect.innerHTML = '<option value="">-- Choose Project --</option><option value="ABS-Dev">ABS-Dev</option><option value="EDS">EDS</option>';
 
+      // Unselected project keeps Executive scope unselected (does not pre-select ABS-Dev)
+      topSelect.value = '';
+      window.HubApp.syncAllProjectDropdowns('');
+      t.assertEqual(execScope.value, '', 'Executive Scope stays unselected when top Project is Choose Project');
+
+      // Simulate stale report then verify selecting ABS-Dev clears Executive values until Run Executive Report is clicked
+      window.ExecutiveModule.lastReport = { scope: 'project', projects: [{ project: 'OldProj' }] };
       topSelect.value = 'ABS-Dev';
       await window.HubApp.handleProjectSelect();
       t.assertEqual(execScope.value, 'ABS-Dev', 'Executive Scope automatically selects ABS-Dev matching top Project selector');
       t.assertEqual(execScope.options[execScope.selectedIndex]?.textContent, 'ABS-Dev', 'Executive Scope displays selected project name ABS-Dev');
+      t.assertEqual(window.ExecutiveModule.lastReport, null, 'Executive KPI values remain cleared until Run Executive Report is clicked');
       t.assert(Array.from(execScope.options).some(o => o.value === 'org'), 'Executive Scope retains Organization-Wide option');
 
       topSelect.value = 'EDS';
@@ -218,7 +236,7 @@
       t.assert(!!exportedSheets && exportedSheets.sheets.length === 2, 'DevSecOps Excel exports Summary and Findings worksheets');
       t.assert(exportedSheets.fileName.includes('AzureDevOps_DevSecOps_ABS-Dev'), 'Excel filename includes project slug');
 
-      // 2. Auto-load Executive & DevSecOps on first switchView visit
+      // 2. Executive waits for explicit Run Executive Report click; DevSecOps auto-loads
       topSelect.innerHTML = '<option value="ABS-Dev">ABS-Dev</option>';
       topSelect.value = 'ABS-Dev';
       window.ExecutiveModule.lastReport = null;
@@ -228,7 +246,7 @@
 
       window.HubApp.switchView('executive', false);
       window.HubApp.switchView('devsecops', false);
-      t.assertEqual(execCalled, 1, 'Navigating to executive auto-loads report when project is selected');
+      t.assertEqual(execCalled, 0, 'Navigating to executive does NOT auto-load values before clicking Run Executive Report');
       t.assertEqual(secCalled, 1, 'Navigating to devsecops auto-loads audit when project is selected');
     } finally {
       window.AzdoExport.downloadXlsx = origDownload;

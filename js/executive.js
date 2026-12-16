@@ -706,6 +706,39 @@
       }
     },
 
+    reset() {
+      this.lastReport = null;
+      [
+        'execValDeployFreq', 'execValLeadTime', 'execValCfr', 'execValMttr',
+        'execValPipeSuccess', 'execValBuildDur', 'execValPolicyCompliance',
+        'execValScPosture', 'execValWiCompleted', 'execValHealthScore'
+      ].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = '—';
+      });
+      const sub = document.getElementById('execSubDeployFreq');
+      if (sub) sub.textContent = 'Click Run Executive Report';
+      const ts = document.getElementById('execReportTimestamp');
+      if (ts) ts.textContent = 'Reported: —';
+      const badge = document.getElementById('execFreshnessBadge');
+      if (badge) {
+        badge.textContent = 'Not Loaded';
+        badge.className = 'badge badge-canceled';
+      }
+      if (this.durationChart) {
+        this.durationChart.destroy();
+        this.durationChart = null;
+      }
+      if (this.wiTrendChart) {
+        this.wiTrendChart.destroy();
+        this.wiTrendChart = null;
+      }
+      const tbody = document.getElementById('execProjectsTableBody');
+      if (tbody) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; padding:24px; color:var(--text-muted);">Select a Project / Scope and click <strong>Run Executive Report</strong> to load KPIs.</td></tr>';
+      }
+    },
+
     renderReport(report) {
       if (!report || !report.summary) return;
       const s = report.summary;

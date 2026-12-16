@@ -621,15 +621,12 @@ window.HubApp = {
     document.getElementById('btnRefreshExecutive')?.addEventListener('click', () => self.execExecutiveFetch());
     document.getElementById('execScopeSelect')?.addEventListener('change', (e) => {
       const val = e.target.value;
-      if (val === 'org') {
-        self.execExecutiveFetch();
-      } else if (val && val !== 'project') {
+      window.ExecutiveModule?.reset?.();
+      if (val && val !== 'org' && val !== 'project') {
         const topSelect = document.getElementById('projectSelect');
         if (topSelect && topSelect.value !== val) {
           topSelect.value = val;
           self.handleProjectSelect();
-        } else {
-          self.execExecutiveFetch();
         }
       }
     });
@@ -809,6 +806,9 @@ window.HubApp = {
       if (window.DashboardModule?.reset) {
         window.DashboardModule.reset();
       }
+      if (window.ExecutiveModule?.reset) {
+        window.ExecutiveModule.reset();
+      }
       document.getElementById('kpiContainer')?.classList.add('hidden');
 
       const projCrumb = document.getElementById('suiteBreadcrumbProject');
@@ -831,6 +831,7 @@ window.HubApp = {
     document.getElementById('portalSidebar')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnToggleSidebar')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnGlobalSearch')?.classList.toggle('hidden', !isStep3);
+    document.getElementById('btnOpenDiagnostics')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnSwitchOrg')?.classList.toggle('hidden', !isStep3);
     document.getElementById('btnLogout')?.classList.toggle('hidden', !isStep3);
     document.getElementById('suiteEnvBadge')?.classList.toggle('hidden', !isStep3);
@@ -852,6 +853,9 @@ window.HubApp = {
 
     if (window.DashboardModule?.reset) {
       window.DashboardModule.reset();
+    }
+    if (window.ExecutiveModule?.reset) {
+      window.ExecutiveModule.reset();
     }
 
     const select = document.getElementById('projectSelect');
@@ -1234,6 +1238,9 @@ window.HubApp = {
     if (window.DashboardModule?.reset) {
       window.DashboardModule.reset();
     }
+    if (window.ExecutiveModule?.reset) {
+      window.ExecutiveModule.reset();
+    }
 
     // Reset project selector
     const select = document.getElementById('projectSelect');
@@ -1394,6 +1401,9 @@ window.HubApp = {
 
     if (window.DashboardModule?.reset) {
       window.DashboardModule.reset();
+    }
+    if (window.ExecutiveModule?.reset) {
+      window.ExecutiveModule.reset();
     }
 
     if (typeof this.populateDashboardProjectMenu === 'function') {
@@ -2246,9 +2256,10 @@ window.HubApp = {
       const projects = (this.cachedProjects || []).map(p => p.name).filter(Boolean);
       if (projects.length > 0) {
         execScope.innerHTML =
+          '<option value="">-- Choose Project / Scope --</option>' +
           projects.map(p => `<option value="${this.escapeHtml(p)}">${this.escapeHtml(p)}</option>`).join('') +
           '<option value="org">All Authorized Projects (Organization-Wide)</option>';
-        execScope.value = (currentVal && projects.includes(currentVal)) ? currentVal : projects[0];
+        execScope.value = (currentVal && projects.includes(currentVal)) ? currentVal : '';
       }
     }
   },
@@ -2318,15 +2329,14 @@ window.HubApp = {
 
     // Reset data tables to placeholder prompts for the newly selected project
     this.resetTablePlaceholders();
+    window.ExecutiveModule?.reset?.();
 
     // Switch view without force reloading other modules
     this.switchView(this.currentView, false);
 
-    // If currently on Dashboard, Executive, or DevSecOps view, immediately refresh for the newly selected project
+    // If currently on Dashboard or DevSecOps view, immediately refresh for the newly selected project (Executive waits for Run Executive Report)
     if (this.currentView === 'dashboard') {
       await this.execDashboardFetch();
-    } else if (this.currentView === 'executive') {
-      await this.execExecutiveFetch();
     } else if (this.currentView === 'devsecops') {
       await this.execDevSecOpsFetch();
     }
@@ -2602,14 +2612,14 @@ window.HubApp = {
       }
     }
 
-    // Auto-load Executive Insights on first visit or when active project differs
-    if (viewKey === 'executive' && (project || this.cachedProjects?.length) && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
-      const execScopeVal = document.getElementById('execScopeSelect')?.value || 'project';
+    // Keep Executive KPIs cleared when navigating until user clicks Run Executive Report
+    if (viewKey === 'executive') {
+      const execScopeVal = document.getElementById('execScopeSelect')?.value || '';
       const lastRep = window.ExecutiveModule?.lastReport;
       const expectedScope = execScopeVal === 'org' ? 'org' : 'project';
       const loadedProj = lastRep?.projects?.[0]?.project || '';
-      if (!lastRep || lastRep.scope !== expectedScope || (expectedScope === 'project' && project && loadedProj !== project)) {
-        this.execExecutiveFetch();
+      if (lastRep && (lastRep.scope !== expectedScope || (expectedScope === 'project' && (!execScopeVal || loadedProj !== execScopeVal)))) {
+        window.ExecutiveModule?.reset?.();
       }
     }
 
@@ -2872,11 +2882,14 @@ window.HubApp = {
   },
 
   async execExecutiveFetch() {
-    const rawScope = document.getElementById('execScopeSelect')?.value || 'project';
+    const rawScope = document.getElementById('execScopeSelect')?.value || '';
+    if (!rawScope) {
+      return this.showModal('Please select a Project or Organization-Wide Scope first before clicking Run Executive Report.');
+    }
     const scope = rawScope === 'org' ? 'org' : 'project';
     const project = scope === 'org'
       ? (document.getElementById('projectSelect')?.value || this.cachedProjects[0]?.name || '')
-      : (rawScope !== 'project' && rawScope ? rawScope : this.validateProjectSelection());
+      : (rawScope !== 'project' ? rawScope : this.validateProjectSelection());
     if (!project && scope !== 'org') return;
     const daysVal = document.getElementById('execDaysSelect')?.value || '30';
     const customFrom = daysVal === 'custom' ? (document.getElementById('execDateFrom')?.value || null) : null;
