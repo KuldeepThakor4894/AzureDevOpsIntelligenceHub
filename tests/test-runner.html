@@ -110,7 +110,8 @@
       <canvas id="azDashBurndownCanvas"></canvas>
       <canvas id="azDashCfdCanvas"></canvas>
       <canvas id="analyticsChart"></canvas>
-      <select id="repoModRepoSelect"><option value="">-- Choose Repository --</option></select>
+      <select id="repoSelect"><option value="">-- Choose Repository --</option><option value="-- All Repositories --">-- All Repositories --</option></select>
+      <select id="repoModRepoSelect"><option value="">-- Choose Repository --</option><option value="-- All Repositories --">-- All Repositories --</option></select>
       <div id="seeMoreRepoPrsContainer" class="hidden"><span id="repoPrsRemainingCount"></span></div>
       <span id="prTableStats"></span><span id="policyTableStats"></span>
       <span id="policyValTotal"></span><span id="policyValUnprotectedBranches"></span>
@@ -193,7 +194,7 @@
     <button id="btnGlobalSearch" class="hidden"></button>
     <button id="btnOpenDiagnostics" class="hidden"></button>
     <select id="execScopeSelect"><option value="project">Selected Project</option><option value="org">Organization-Wide</option></select>
-    <select id="autoRefreshSelect"><option value="0">Off</option><option value="300000">5m</option></select>
+    <select id="autoRefreshSelect"><option value="0">Off</option><option value="10000">10 sec</option><option value="30000">30 sec</option><option value="60000">1 min</option><option value="300000">5 min</option></select>
     <div id="globalSearchModal" class="hidden"><input id="globalSearchInput" /><div id="globalSearchResults"></div><button id="btnGlobalSearchClose"></button></div>
     <div id="diagnosticsModal" class="hidden"><div id="diagnosticsSummaryBody"></div><button id="btnResetDiagnostics"></button><button id="btnExportDiagnostics"></button><button id="btnDiagnosticsClose"></button></div>
     <div id="entraPkceConfigGroup" class="hidden"><input id="entraTenantId" value="organizations" /><input id="entraClientId" /><button id="btnGenerateEntraPkce"></button><div id="entraPkceResult" class="hidden"></div></div>

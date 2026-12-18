@@ -33,6 +33,8 @@ while ($listener.IsListening) {
                 default { "application/octet-stream" }
             }
             $response.ContentType = $mime
+            $response.Headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+            $response.Headers["Pragma"] = "no-cache"
             $response.ContentLength64 = $bytes.Length
             $response.OutputStream.Write($bytes, 0, $bytes.Length)
         } else {

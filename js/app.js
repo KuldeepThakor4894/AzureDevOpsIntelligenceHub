@@ -333,6 +333,7 @@ window.HubApp = {
 
   autoRefreshTimerId: null,
   autoRefreshIntervalMs: 0,
+  autoRefreshInFlight: false,
   pendingPkceRequest: null,
 
   init() {
@@ -913,12 +914,42 @@ window.HubApp = {
     this.goToScreen(1);
   },
 
-  refreshActiveView() {
-    window.AzdoEnterpriseClient?.invalidateCache(this.getOrg());
-    if (this.currentView === 'pipelines') {
-      return this.execPipelineFetch();
+  async refreshActiveView(fromAutoRefresh = false) {
+    if (fromAutoRefresh && this.autoRefreshInFlight) return;
+    const project = document.getElementById('projectSelect')?.value || '';
+    if (fromAutoRefresh) {
+      if (this.currentView === 'executive' && !window.ExecutiveModule?.lastReport) return;
+      if (['repositories', 'policies', 'prs'].includes(this.currentView)) {
+        const scopeIds = {
+          repositories: ['repoSelect', 'repoModRepoSelect'],
+          policies: ['policyRepoFilterSelect', 'policyRepoSelect'],
+          prs: ['prRepoFilterSelect', 'prRepoSelect']
+        }[this.currentView];
+        const hasRepo = scopeIds.some(id => Boolean(document.getElementById(id)?.value));
+        if (!hasRepo) {
+          if (!project) return;
+          scopeIds.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+              el.value = '-- All Repositories --';
+              el.dispatchEvent(new Event('change'));
+            }
+          });
+        }
+      } else if (!['appservices', 'executive'].includes(this.currentView) && !project) {
+        return;
+      }
     }
-    return this.triggerActiveInspect();
+    this.autoRefreshInFlight = true;
+    try {
+      window.AzdoEnterpriseClient?.invalidateCache(this.getOrg());
+      if (this.currentView === 'pipelines') {
+        return await this.execPipelineFetch();
+      }
+      return await this.triggerActiveInspect();
+    } finally {
+      this.autoRefreshInFlight = false;
+    }
   },
 
   configureAutoRefresh(intervalMs) {
@@ -926,19 +957,23 @@ window.HubApp = {
       clearInterval(this.autoRefreshTimerId);
       this.autoRefreshTimerId = null;
     }
+    this.autoRefreshInFlight = false;
     const cleanMs = Number(intervalMs) || 0;
     this.autoRefreshIntervalMs = cleanMs;
     const sel = document.getElementById('autoRefreshSelect');
     if (sel && sel.value !== String(cleanMs)) {
       sel.value = String(cleanMs);
     }
-    if (cleanMs >= 60000 && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
+    if (cleanMs >= 10000 && window.AzdoSecurity?.AuthManager?.isAuthenticated?.()) {
       this.autoRefreshTimerId = setInterval(() => {
         if (window.AzdoSecurity?.AuthManager?.isAuthenticated?.() && !document.hidden) {
-          this.refreshActiveView();
+          this.refreshActiveView(true);
         }
       }, cleanMs);
-      this.setStatus(`Auto-refresh enabled (every ${Math.round(cleanMs / 60000)} minutes).`, 'info');
+      const label = cleanMs < 60000
+        ? `${Math.round(cleanMs / 1000)} sec`
+        : `${Math.round(cleanMs / 60000)} min`;
+      this.setStatus(`Auto-refresh enabled (every ${label}).`, 'info');
     }
   },
 
@@ -1524,11 +1559,11 @@ window.HubApp = {
     }
   },
 
-  async fetchAdo(org, path, auth) {
+  async fetchAdo(org, path, auth, opts = {}) {
     const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
     if (!cleanOrg) throw new Error('Invalid Azure DevOps organization name.');
     const cleanPath = String(path || '').replace(/^\/+/, '');
-    return this.fetchAdoAbsolute(`https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${cleanPath}`, auth);
+    return this.fetchAdoAbsolute(`https://dev.azure.com/${encodeURIComponent(cleanOrg)}/${cleanPath}`, auth, opts);
   },
 
   showModal(msg) {
@@ -1800,12 +1835,17 @@ window.HubApp = {
   },
 
   async getAuthenticatedUser(org, auth) {
+    this.lastAuthError = '';
     try {
       const cleanOrg = window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(org) : org;
-      const data = await this.fetchAdo(cleanOrg, '_apis/connectionData?api-version=7.1-preview.1', auth);
+      const data = await this.fetchAdo(cleanOrg, '_apis/connectionData?api-version=7.1-preview.1', auth, { bypassCache: true });
       const user = data.authenticatedUser || data.authorizedUser || {};
       const userId = user.id || '';
       let descriptor = user.descriptor || user.subjectDescriptor || '';
+      if (!userId || userId === 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' || descriptor.startsWith('System:PublicAccess')) {
+        this.lastAuthError = 'Azure DevOps returned Anonymous/PublicAccess identity — credential was not accepted.';
+        return null;
+      }
 
       // If descriptor is an identity descriptor (like Microsoft.IdentityModel.Claims...), attempt to resolve Graph descriptor
       let graphDescriptor = '';
@@ -1830,6 +1870,7 @@ window.HubApp = {
         isOrgAdmin: false
       };
     } catch (e) {
+      this.lastAuthError = e?.message || String(e || '');
       console.warn('Could not query _apis/connectionData:', e);
       return null;
     }
@@ -2097,7 +2138,8 @@ window.HubApp = {
       : (window.AzdoSecurity ? window.AzdoSecurity.sanitizeOrgSlug(rawOrgInput) : this.getOrg());
     const patInputEl = document.getElementById('targetPat');
     const credential = opts.useActiveSession ? '' : (patInputEl?.value.trim() || '');
-    const authMode = document.getElementById('authModeSelect')?.value === 'bearer' ? 'bearer' : 'pat';
+    const selectedAuthMode = document.getElementById('authModeSelect')?.value || 'pat';
+    const authMode = (selectedAuthMode === 'bearer' || selectedAuthMode === 'pkce') ? 'bearer' : 'pat';
 
     if (!opts.useActiveSession) {
       if (!org && !credential) {
@@ -2138,7 +2180,12 @@ window.HubApp = {
       // 1. Resolve Authenticated Identity
       this.currentUser = await this.getAuthenticatedUser(org, auth);
       if (!this.currentUser || !this.currentUser.id) {
-        throw new Error('Unable to verify authenticated Azure DevOps identity. Please verify your token and organization.');
+        const reason = this.lastAuthError ? ` (${this.lastAuthError})` : '';
+        const looksLikeJwt = /^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(credential);
+        const modeHint = (authMode === 'pat' && looksLikeJwt)
+          ? ' You entered a Microsoft Entra ID JWT token while "Personal Access Token" is selected — switch "2. Authentication Method" to "Microsoft Entra ID OAuth Bearer Token".'
+          : ' Please verify your token (not expired/revoked) and organization name.';
+        throw new Error(`Unable to verify authenticated Azure DevOps identity${reason}.${modeHint}`);
       }
       this.recordOrgInHistory(org);
       const userName = this.currentUser.displayName || 'User';
@@ -2681,44 +2728,31 @@ window.HubApp = {
 
     switch (this.currentView) {
       case 'repositories':
-        this.execRepoInspect('repositories');
-        break;
+        return this.execRepoInspect('repositories');
       case 'policies':
-        this.execRepoInspect('policies');
-        break;
+        return this.execRepoInspect('policies');
       case 'prs':
-        this.execRepoInspect('prs');
-        break;
+        return this.execRepoInspect('prs');
       case 'access':
-        this.execAccessFetch();
-        break;
+        return this.execAccessFetch();
       case 'activity':
-        this.execActivityFetch();
-        break;
+        return this.execActivityFetch();
       case 'pipelines':
-        this.execPipelineFetch();
-        break;
+        return this.execPipelineFetch();
       case 'workitems':
-        this.execWorkItemsFetch();
-        break;
+        return this.execWorkItemsFetch();
       case 'agentpools':
-        this.execAgentPoolsFetch();
-        break;
+        return this.execAgentPoolsFetch();
       case 'serviceconnections':
-        this.execServiceConnectionsFetch();
-        break;
+        return this.execServiceConnectionsFetch();
       case 'dashboard':
-        this.execDashboardFetch();
-        break;
+        return this.execDashboardFetch();
       case 'executive':
-        this.execExecutiveFetch();
-        break;
+        return this.execExecutiveFetch();
       case 'devsecops':
-        this.execDevSecOpsFetch();
-        break;
+        return this.execDevSecOpsFetch();
       case 'appservices':
-        this.execAppServicesFetch();
-        break;
+        return this.execAppServicesFetch();
     }
   },
 

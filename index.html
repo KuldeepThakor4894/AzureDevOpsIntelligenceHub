@@ -5,8 +5,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Microsoft Azure DevOps - Intelligence Hub & Executive Insights</title>
-  <link rel="stylesheet" href="css/styles.css?v=20.0">
-  <script src="js/chart-adapter.js?v=20.0"></script>
+  <link rel="stylesheet" href="css/styles.css?v=20.1">
+  <script src="js/chart-adapter.js?v=20.1"></script>
 </head>
 
 <body class="theme-light">
@@ -539,8 +539,10 @@
               <select id="autoRefreshSelect" class="card-action-btn" aria-label="Auto-Refresh Interval"
                 title="Automatic refresh for active view">
                 <option value="0">Auto-Refresh: Off</option>
-                <option value="300000">Auto-Refresh: 5m</option>
-                <option value="900000">Auto-Refresh: 15m</option>
+                <option value="10000">Auto-Refresh: 10 sec</option>
+                <option value="30000">Auto-Refresh: 30 sec</option>
+                <option value="60000">Auto-Refresh: 1 min</option>
+                <option value="300000">Auto-Refresh: 5 min</option>
               </select>
               <button type="button" id="btnQuickInspect" class="card-action-btn" title="Refresh / Inspect active view">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -4492,7 +4494,7 @@
   <script src="js/devsecops.js?v=20.0"></script>
   <script src="js/appservices.js?v=20.0"></script>
   <script src="js/ext-sdk-adapter.js?v=20.0"></script>
-  <script src="js/app.js?v=20.0"></script>
+  <script src="js/app.js?v=20.3"></script>
 </body>
 
 </html>

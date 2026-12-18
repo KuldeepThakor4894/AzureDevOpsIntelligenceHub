@@ -135,9 +135,31 @@
       window.HubApp.goToScreen(3);
       t.assert(!document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Diagnostics button shown after login on Step 3');
 
-      // 5. Auto-Refresh timer schedules and clears cleanly on logout
-      window.HubApp.configureAutoRefresh(300000);
-      t.assert(window.HubApp.autoRefreshTimerId !== null, 'Auto-refresh timer starts for valid interval while authenticated');
+      // 5. Auto-Refresh timer schedules (10s, 30s, 1m, 5m), skips modal popup on unchosen repo scope, and clears cleanly on logout
+      [10000, 30000, 60000, 300000].forEach(ms => {
+        window.HubApp.configureAutoRefresh(ms);
+        t.assert(window.HubApp.autoRefreshTimerId !== null, `Auto-refresh timer starts for ${ms}ms while authenticated`);
+      });
+      // Verify auto-refresh does not pop modal when repo dropdown has not been selected yet
+      const pSel = document.getElementById('projectSelect');
+      if (pSel) {
+        pSel.innerHTML = '<option value="ABS-Dev">ABS-Dev</option>';
+        pSel.value = 'ABS-Dev';
+      }
+      window.HubApp.cachedProjects = [{ id: 'p1', name: 'ABS-Dev' }];
+      window.HubApp.currentView = 'repositories';
+      const origInspectRepo = window.HubApp.execRepoInspect;
+      let autoRepoCalled = false;
+      window.HubApp.execRepoInspect = async () => { autoRepoCalled = true; };
+      const rSel = document.getElementById('repoSelect');
+      if (rSel) {
+        rSel.innerHTML = '<option value="">-- Choose Repository --</option><option value="-- All Repositories --">-- All Repositories --</option>';
+        rSel.value = '';
+      }
+      await window.HubApp.refreshActiveView(true);
+      t.assertEqual(autoRepoCalled, true, 'Background auto-refresh invokes repo inspect instead of failing silently');
+      t.assertEqual(rSel ? rSel.value : '', '-- All Repositories --', 'Background auto-refresh defaults unset repo scope to -- All Repositories --');
+      window.HubApp.execRepoInspect = origInspectRepo;
       window.HubApp.logout();
       t.assertEqual(window.HubApp.autoRefreshTimerId, null, 'Logout cancels active auto-refresh timer cleanly');
       t.assert(document.getElementById('btnOpenDiagnostics').classList.contains('hidden'), 'Logout hides Diagnostics button again');
@@ -300,6 +322,21 @@
       t.assertEqual(connected, true, 'Connect workspace proceeds cleanly once Bearer token is acquired');
       t.assertEqual(sessionStorage.getItem('azdo_entra_pkce_tx'), null, 'Ephemeral PKCE transaction scrubbed from sessionStorage');
       t.assert(!JSON.stringify(localStorage).includes('entra-bearer-token-pkce-999'), 'Entra Bearer token never stored in localStorage');
+
+      // Verify getAuthenticatedUser preserves underlying HTTP error diagnostic
+      window.AzdoSecurity.AuthManager.setSession({ org: 'contoso-org', token: 'bad-token-123', authType: 'pat' });
+      window.fetch = async () => new Response('Unauthorized', { status: 401, statusText: 'Unauthorized' });
+      const failedUser = await window.HubApp.getAuthenticatedUser('contoso-org', window.HubApp.getAuthHeader());
+      t.assertEqual(failedUser, null, 'Returns null when connectionData fails');
+      t.assert((window.HubApp.lastAuthError || '').includes('401/203'), 'Records exact HTTP 401/203 error reason for user diagnostic');
+
+      window.fetch = async () => new Response(JSON.stringify({
+        authenticatedUser: { id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', descriptor: 'System:PublicAccess;aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', providerDisplayName: 'Anonymous' }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+      const anonUser = await window.HubApp.getAuthenticatedUser('contoso-org', window.HubApp.getAuthHeader());
+      t.assertEqual(anonUser, null, 'Rejects Anonymous PublicAccess identity from connectionData');
+      t.assert((window.HubApp.lastAuthError || '').includes('Anonymous/PublicAccess'), 'Explains Anonymous/PublicAccess rejection clearly');
+      window.AzdoSecurity.AuthManager.clearSession('test_end');
     } finally {
       sessionStorage.removeItem('azdo_entra_pkce_tx');
       window.fetch = origFetch;
